@@ -1,12 +1,16 @@
 # Azure DevOps Artifact Scraper
 
-A Python application that searches all Azure DevOps artifacts for specified keywords and returns results sorted by type.
+A Python application that searches all Azure DevOps artefacts for specified keywords and returns results sorted by type.
 
 ## Features
 
 - **Concurrent Search**: Searches multiple artifact types simultaneously for optimal performance
 - **Progress Tracking**: Keeps users informed with real-time progress updates
 - **Case-Sensitive Search**: Optional flag to enable exact case matching for keywords
+- **Debug Mode**: Detailed logging for troubleshooting and monitoring search progress
+- **Branch Control**: Option to search all branches or just default branches for faster searches
+- **Timing Information**: Track and display scan start time, end time, and total duration
+- **URL Encoding**: Properly handles spaces and special characters in artifact names
 - **Markdown Report Generation**: Automatically saves results to timestamped markdown files
 - **Comprehensive Coverage**: Searches across:
   - Git repositories (file names and content)
@@ -14,7 +18,7 @@ A Python application that searches all Azure DevOps artifacts for specified keyw
   - Commit history
   - Work item update history
   - Pipelines (build definitions)
-  - Build artifacts
+  - Build artefacts
   - Project wikis
 - **Sorted Results**: Returns results organized by artifact type with direct links
 - **Flexible Input**: Accepts Azure DevOps project name and PAT token as inputs
@@ -32,7 +36,7 @@ pip install -r requirements.txt
 
 ## Configuration
 
-1. Create or edit the `keyterms.txt` file with your search keywords (one per line):
+1. Create or edit the `keywords.txt` file with your search keywords (one per line):
 ```
 authentication
 security
@@ -53,26 +57,38 @@ api
 ### Command Line Arguments
 
 ```bash
-python azdo_scraper.py <organization_url> <project> <pat> [keyterms_file] [case_sensitive]
+python azdo_scraper.py <organization_url> <project> <pat> [keywords_file] [case_sensitive] [debug] [all_branches]
 ```
 
 **Parameters:**
 - `organization_url`: Your Azure DevOps organization URL (e.g., https://dev.azure.com/myorg)
 - `project`: Project name
 - `pat`: Personal Access Token
-- `keyterms_file`: (Optional) Path to keywords file, defaults to `keyterms.txt`
+- `keywords_file`: (Optional) Path to keywords file, defaults to `keywords.txt`
 - `case_sensitive`: (Optional) Enable case-sensitive search (`true` or `false`, defaults to `false`)
+- `debug`: (Optional) Enable detailed debug logging (`true` or `false`, defaults to `false`)
+- `all_branches`: (Optional) Search all branches instead of just default branch (`true` or `false`, defaults to `false`)
 
 **Examples:**
 
-Case-insensitive search (default):
+Case-insensitive search with default branch only (fastest):
 ```bash
-python azdo_scraper.py https://dev.azure.com/myorg MyProject your_token keyterms.txt
+python azdo_scraper.py https://dev.azure.com/myorg MyProject your_token keywords.txt
 ```
 
-Case-sensitive search:
+Use a custom keywords file:
 ```bash
-python azdo_scraper.py https://dev.azure.com/myorg MyProject your_token keyterms.txt true
+python azdo_scraper.py https://dev.azure.com/myorg MyProject your_token my-keywords.txt
+```
+
+Case-sensitive search with debug logging:
+```bash
+python azdo_scraper.py https://dev.azure.com/myorg MyProject your_token keywords.txt true true
+```
+
+Search all branches (slower but more thorough):
+```bash
+python azdo_scraper.py https://dev.azure.com/myorg MyProject your_token keywords.txt false false true
 ```
 
 ### Using Make
@@ -80,11 +96,26 @@ python azdo_scraper.py https://dev.azure.com/myorg MyProject your_token keyterms
 You can also use the Makefile for easier execution:
 
 ```bash
-# Case-insensitive search (default)
+# Basic search (case-insensitive, default branch only)
+```bash
+# Basic search (case-insensitive, default branch only)
 make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=your_token run
+
+# Use a custom keywords file
+make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=your_token KEYWORDS=my-keywords.txt run
 
 # Case-sensitive search
 make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=your_token CASE_SENSITIVE=true run
+
+# Enable debug logging for detailed progress
+make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=your_token DEBUG=true run
+
+# Search all branches (more comprehensive but slower)
+make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=your_token ALL_BRANCHES=true run
+
+# Combine multiple flags
+make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=your_token \
+     KEYWORDS=custom.txt CASE_SENSITIVE=true DEBUG=true ALL_BRANCHES=false run
 ```
 
 ### Interactive Mode
@@ -94,15 +125,24 @@ Run without arguments to enter details interactively:
 python azdo_scraper.py
 ```
 
-You'll be prompted for all parameters including case-sensitive search option.
+You'll be prompted for all parameters including:
+- Organization URL
+- Project name
+- Personal Access Token
+- Keywords file path
+- Case-sensitive search option
+- Debug logging option
+- All branches search option
 
 ## Output
 
 The application will:
 1. Show progress updates as it searches each artifact type
-2. Display a summary of results in the console organized by type
-3. Automatically save results to a timestamped markdown file (e.g., `azdo_search_results_20251028_132020.md`)
-4. Include direct links, matching keywords, and metadata for each result
+2. Display timing information (scan start, end, and total duration)
+3. Show detailed file-by-file progress when DEBUG mode is enabled
+4. Display a summary of results in the console organized by type
+5. Automatically save results to a timestamped markdown file (e.g., `azdo_search_results_20251028_132020.md`)
+6. Include direct links, matching keywords, and metadata for each result
 
 ### Console Output
 
@@ -111,6 +151,10 @@ Example console output:
 ================================================================================
 SEARCH RESULTS
 ================================================================================
+
+⏱️  Scan Start Time: 2025-10-28 13:20:15
+⏱️  Scan End Time:   2025-10-28 13:22:48
+⏱️  Total Duration:  0:02:33
 
 Total results found: 42
 
@@ -136,7 +180,8 @@ WORKITEM (15 results)
 ### Markdown Report
 
 Each search automatically generates a markdown report with:
-- Search metadata (timestamp, organization, project, keywords, case-sensitivity)
+- Search metadata (timestamp, organization, project, keywords, case-sensitivity, branch mode)
+- Timing information (scan start time, end time, total duration)
 - Table of contents with result counts by type
 - Detailed sections for each artifact type with clickable links
 - Complete metadata for each result
@@ -152,6 +197,10 @@ Each search automatically generates a markdown report with:
 **Project:** MyProject
 **Keywords:** authentication, api, database
 **Case Sensitive:** No
+**All Branches:** No (default branch only)
+**Scan Start Time:** 2025-10-28 13:20:15
+**Scan End Time:** 2025-10-28 13:22:48
+**Total Scan Duration:** 0:02:33
 **Total Results:** 42
 
 ## Table of Contents
@@ -160,9 +209,63 @@ Each search automatically generates a markdown report with:
 ...
 ```
 
+## Configuration Options
+
+### DEBUG Mode
+
+Enable DEBUG mode for detailed file-by-file progress:
+```bash
+make AZDO_ORG=... AZDO_PROJECT=... AZDO_PAT=... DEBUG=true run
+```
+
+Debug mode shows:
+- Individual files being checked in repositories
+- Wiki pages being processed
+- Detailed error messages for troubleshooting
+- Timing information for each search phase
+
+### ALL_BRANCHES Mode
+
+By default, the scraper only searches the default branch (e.g., `main` or `master`) for faster performance. Enable ALL_BRANCHES to search all branches:
+
+```bash
+make AZDO_ORG=... AZDO_PROJECT=... AZDO_PAT=... ALL_BRANCHES=true run
+```
+
+**Considerations:**
+- **Default (ALL_BRANCHES=false)**: Faster, searches only default branch
+- **ALL_BRANCHES=true**: Slower but more comprehensive, searches all branches
+- Recommended: Use default mode unless you need to find keywords in feature branches
+
 ## Performance
 
 The application uses asynchronous operations to search multiple artifact types concurrently, making it highly performant even with large projects and many keywords.
+
+### Performance Tips
+
+- **Use default branch mode** (ALL_BRANCHES=false) for faster searches
+- **Limit keywords** to the most relevant terms
+- **Use DEBUG mode** only when troubleshooting
+- The application automatically batches large work item queries for optimal API usage
+
+## Recent Improvements
+
+### URL Encoding
+All generated URLs now properly encode spaces and special characters, ensuring clickable links work correctly even when:
+- Project names contain spaces (e.g., "My Project")
+- Repository names contain spaces (e.g., "My Repo")
+- File paths contain spaces (e.g., "/folder/my file.txt")
+- Wiki names or page paths contain spaces
+
+### Wiki Search
+- Fixed project wiki search to recursively collect all pages (not just root page)
+- Improved URL generation using WikiPage API attributes
+- Cleaner debug output matching other search sections
+
+### Timing Information
+- Track and display scan start time, end time, and total duration
+- Timing information included in both console output and markdown reports
+- Helps identify performance bottlenecks
 
 ## Limitations
 

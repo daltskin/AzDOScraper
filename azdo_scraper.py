@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Azure DevOps Artifact Scraper
-Searches all Azure DevOps artifacts (repos, work items, pipelines, etc.) for specified keywords.
+Searches all Azure DevOps artefacts (repos, work items, pipelines, etc.) for specified keywords.
 """
 
 import asyncio
@@ -35,7 +35,7 @@ class SearchResult:
 
 
 class AzureDevOpsSearcher:
-    """Main class for searching Azure DevOps artifacts"""
+    """Main class for searching Azure DevOps artefacts"""
 
     def __init__(
         self,
@@ -633,9 +633,9 @@ class AzureDevOpsSearcher:
                 progress_callback(f"Error searching pipelines: {str(e)}")
 
     async def search_builds(self, keywords: List[str], progress_callback=None):
-        """Search build artifacts for keywords"""
+        """Search build artefacts for keywords"""
         if progress_callback:
-            progress_callback("Searching build artifacts...")
+            progress_callback("Searching build artefacts...")
 
         try:
             # Get recent builds
@@ -1022,7 +1022,7 @@ class AzureDevOpsSearcher:
 
         if progress_callback:
             progress_callback(
-                f"Starting search for {len(keywords)} keywords across all artifacts...")
+                f"Starting search for {len(keywords)} keywords across all artefacts...")
             progress_callback(
                 f"Scan started at: {self.scan_start_time.strftime('%Y-%m-%d %H:%M:%S')}")
 
@@ -1170,7 +1170,7 @@ class AzureDevOpsSearcher:
         return filename
 
 
-def load_keywords(filepath: str = "keyterms.txt") -> List[str]:
+def load_keywords(filepath: str = "keywords.txt") -> List[str]:
     """Load keywords from a file"""
     try:
         with open(filepath, "r", encoding="utf-8") as f:
@@ -1197,7 +1197,7 @@ async def main():
         organization_url = sys.argv[1]
         project = sys.argv[2]
         pat = sys.argv[3]
-        keyterms_file = sys.argv[4] if len(sys.argv) > 4 else "keyterms.txt"
+        keywords_file = sys.argv[4] if len(sys.argv) > 4 else "keywords.txt"
         case_sensitive = sys.argv[5].lower() == "true" if len(
             sys.argv) > 5 else False
         debug = sys.argv[6].lower() == "true" if len(sys.argv) > 6 else False
@@ -1206,11 +1206,11 @@ async def main():
     else:
         print(
             "\nUsage: python azdo_scraper.py <organization_url> <project> <pat> "
-            "[keyterms_file] [case_sensitive] [debug] [all_branches]"
+            "[keywords_file] [case_sensitive] [debug] [all_branches]"
         )
         print(
             "\nExample: python azdo_scraper.py https://dev.azure.com/myorg MyProject "
-            "my-pat-token keyterms.txt true false true"
+            "my-pat-token keywords.txt true false true"
         )
         print("\nAlternatively, you can enter the details interactively:\n")
 
@@ -1218,8 +1218,8 @@ async def main():
             "Enter Azure DevOps organization URL (e.g., https://dev.azure.com/myorg): ").strip()
         project = input("Enter project name: ").strip()
         pat = input("Enter Personal Access Token (PAT): ").strip()
-        keyterms_file = input(
-            "Enter keyterms file path (default: keyterms.txt): ").strip() or "keyterms.txt"
+        keywords_file = input(
+            "Enter keywords file path (default: keywords.txt): ").strip() or "keywords.txt"
         case_sensitive_input = input(
             "Case sensitive search? (true/false, default: false): ").strip().lower()
         case_sensitive = case_sensitive_input == "true"
@@ -1236,11 +1236,11 @@ async def main():
         sys.exit(1)
 
     # Load keywords
-    print(f"\nLoading keywords from {keyterms_file}...")
-    keywords = load_keywords(keyterms_file)
+    print(f"\nLoading keywords from {keywords_file}...")
+    keywords = load_keywords(keywords_file)
 
     if not keywords:
-        print("Error: No keywords found in keyterms file!")
+        print("Error: No keywords found in keywords file!")
         sys.exit(1)
 
     print(f"Loaded {len(keywords)} keywords: {', '.join(keywords)}")

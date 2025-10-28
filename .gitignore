@@ -39,5 +39,8 @@ secrets.txt
 # Generated reports
 azdo_search_results_*.md
 
+# Local keywords file
+keywords.txt
+
 # Local configuration
 config.local.json

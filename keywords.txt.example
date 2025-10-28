@@ -1,0 +1,15 @@
+# Azure DevOps Search Keywords
+# Add one keyword per line
+# Lines starting with # are comments and will be ignored
+
+# Example keywords:
+authentication
+security
+database
+api
+password
+credential
+token
+secret
+config
+environment

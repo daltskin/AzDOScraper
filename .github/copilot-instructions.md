@@ -193,7 +193,7 @@ When considering new features:
 - [ ] Type hints on all function parameters and returns
 - [ ] Uses `self._contains_keyword()` for text matching
 - [ ] Includes error handling with progress callbacks
-- [ ] Creates direct URLs to Azure DevOps artifacts
+- [ ] Creates direct URLs to Azure DevOps artefacts
 - [ ] Batches large API requests (>200 items)
 - [ ] Updates both `print_results()` and `save_results_markdown()` if needed
 - [ ] Follows 120-character line length limit
