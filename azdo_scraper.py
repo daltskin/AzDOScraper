@@ -10,6 +10,7 @@ from typing import List, Dict, Any
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime
+from urllib.parse import quote
 
 from azure.devops.connection import Connection
 from azure.devops.v7_0.git import GitClient
@@ -17,6 +18,7 @@ from azure.devops.v7_0.git.models import GitVersionDescriptor, GitQueryCommitsCr
 from azure.devops.v7_0.work_item_tracking import WorkItemTrackingClient
 from azure.devops.v7_0.pipelines import PipelinesClient
 from azure.devops.v7_0.build import BuildClient
+from azure.devops.v7_0.wiki import WikiClient
 from msrest.authentication import BasicAuthentication
 
 
@@ -35,7 +37,15 @@ class SearchResult:
 class AzureDevOpsSearcher:
     """Main class for searching Azure DevOps artifacts"""
 
-    def __init__(self, organization_url: str, project: str, pat: str, case_sensitive: bool = False):
+    def __init__(
+        self,
+        organization_url: str,
+        project: str,
+        pat: str,
+        case_sensitive: bool = False,
+        debug: bool = False,
+        all_branches: bool = False,
+    ):
         """
         Initialize the searcher
 
@@ -44,23 +54,33 @@ class AzureDevOpsSearcher:
             project: Project name
             pat: Personal Access Token
             case_sensitive: Whether to perform case-sensitive search (default: False)
+            debug: Whether to enable debug logging (default: False)
+            all_branches: Whether to search all branches in repositories (default: False)
         """
         self.organization_url = organization_url
         self.project = project
         self.pat = pat
         self.case_sensitive = case_sensitive
+        self.debug = debug
+        self.all_branches = all_branches
 
         # Create connection
         credentials = BasicAuthentication("", pat)
-        self.connection = Connection(base_url=organization_url, creds=credentials)
+        self.connection = Connection(
+            base_url=organization_url, creds=credentials)
 
         # Initialize clients
         self.git_client: GitClient = self.connection.clients.get_git_client()
         self.work_item_client: WorkItemTrackingClient = self.connection.clients.get_work_item_tracking_client()
         self.build_client: BuildClient = self.connection.clients.get_build_client()
         self.pipelines_client: PipelinesClient = self.connection.clients.get_pipelines_client()
+        self.wiki_client: WikiClient = self.connection.clients.get_wiki_client()
 
         self.results: Dict[str, List[SearchResult]] = defaultdict(list)
+
+        # Timing information
+        self.scan_start_time = None
+        self.scan_end_time = None
 
     def _contains_keyword(self, text: str, keyword: str) -> bool:
         """
@@ -83,115 +103,185 @@ class AzureDevOpsSearcher:
             progress_callback("Searching Git repositories...")
 
         try:
-            repositories = self.git_client.get_repositories(project=self.project)
+            repositories = self.git_client.get_repositories(
+                project=self.project)
 
             for idx, repo in enumerate(repositories):
                 if progress_callback:
-                    progress_callback(f"Searching repository {idx + 1}/{len(repositories)}: {repo.name}")
+                    progress_callback(
+                        f"Searching repository {idx + 1}/{len(repositories)}: {repo.name}")
 
                 try:
-                    # Get the default branch
-                    default_branch = repo.default_branch or "refs/heads/main"
-                    branch_name = default_branch.replace("refs/heads/", "")
+                    # Simple branch class for fallback
+                    class SimpleBranch:
+                        def __init__(self, name):
+                            self.name = name
 
-                    # Create version descriptor (version_type: "branch", "tag", or "commit")
-                    version_descriptor = GitVersionDescriptor(version=branch_name, version_type="branch")
+                    # Determine which branches to search
+                    if self.all_branches:
+                        # Get all branches for this repository
+                        try:
+                            branches = self.git_client.get_branches(
+                                repository_id=repo.id, project=self.project)
+                            if self.debug and progress_callback:
+                                progress_callback(
+                                    f"  Found {len(branches)} branches in {repo.name}")
+                        except Exception as e:
+                            # If we can't get branches, fall back to default branch
+                            if self.debug and progress_callback:
+                                progress_callback(
+                                    f"  Could not get branches via API: {str(e)}")
+                            branches = []
+                            if repo.default_branch:
+                                branches = [SimpleBranch(repo.default_branch)]
 
-                    # Get all items (files and folders) in the repository
-                    try:
-                        items = self.git_client.get_items(
-                            repository_id=repo.id, project=self.project, version_descriptor=version_descriptor
-                        )
+                        # If no branches found, try default branch
+                        if not branches:
+                            default_branch = repo.default_branch or "refs/heads/main"
+                            branches = [SimpleBranch(default_branch)]
+                    else:
+                        # Only search default branch
+                        default_branch = repo.default_branch or "refs/heads/main"
+                        branches = [SimpleBranch(default_branch)]
+                        if self.debug and progress_callback:
+                            progress_callback(
+                                f"  Searching default branch only: {default_branch}")
 
-                        # Search through files
-                        for item in items:
-                            if item.git_object_type == "blob":  # It's a file
-                                matching_keywords = []
+                    # Search through all branches
+                    for branch in branches:
+                        branch_name = branch.name.replace("refs/heads/", "")
 
-                                # Check if filename contains keywords
-                                for keyword in keywords:
-                                    if self._contains_keyword(item.path, keyword):
-                                        matching_keywords.append(keyword)
+                        # Only show branch message if searching all branches or in debug mode
+                        if (self.all_branches or self.debug) and progress_callback:
+                            progress_callback(
+                                f"  → Searching branch: {branch_name}")
 
-                                # Also check file content for text files (optional, can be expensive)
-                                # Limit content search to reasonable file types
-                                if not matching_keywords and item.path:
-                                    searchable_extensions = [
-                                        ".txt",
-                                        ".md",
-                                        ".py",
-                                        ".js",
-                                        ".ts",
-                                        ".java",
-                                        ".cs",
-                                        ".cpp",
-                                        ".c",
-                                        ".h",
-                                        ".json",
-                                        ".xml",
-                                        ".yaml",
-                                        ".yml",
-                                        ".sh",
-                                        ".bat",
-                                        ".ps1",
-                                        ".sql",
-                                        ".html",
-                                        ".css",
-                                        ".go",
-                                        ".rb",
-                                        ".php",
-                                    ]
-                                    if any(item.path.lower().endswith(ext) for ext in searchable_extensions):
-                                        try:
-                                            # Get file content
-                                            content_stream = self.git_client.get_item_text(
-                                                repository_id=repo.id,
-                                                path=item.path,
-                                                project=self.project,
-                                                version_descriptor=version_descriptor,
-                                            )
-                                            if content_stream:
-                                                content = content_stream.read()
-                                                if isinstance(content, bytes):
-                                                    content = content.decode("utf-8", errors="ignore")
+                        # Create version descriptor (version_type: "branch", "tag", or "commit")
+                        version_descriptor = GitVersionDescriptor(
+                            version=branch_name, version_type="branch")
 
-                                                # Check content for keywords
-                                                for keyword in keywords:
-                                                    if self._contains_keyword(content, keyword):
-                                                        matching_keywords.append(keyword)
-                                        except Exception:
-                                            # Skip files that can't be read
-                                            pass
+                        # Get all items (files and folders) in the repository
+                        try:
+                            if self.debug and progress_callback:
+                                progress_callback(
+                                    f"    Attempting to get items from branch {branch_name}...")
 
-                                if matching_keywords:
-                                    # Create direct link to the file
-                                    file_url = (
-                                        f"{self.organization_url}/{self.project}/_git/{repo.name}"
-                                        f"?path={item.path}&version=GB{branch_name}"
-                                    )
+                            items = self.git_client.get_items(
+                                repository_id=repo.id,
+                                project=self.project,
+                                version_descriptor=version_descriptor,
+                                recursion_level="Full",  # Get all files recursively
+                            )
 
-                                    result = SearchResult(
-                                        type="RepositoryFile",
-                                        name=f"{repo.name}: {item.path}",
-                                        project=self.project,
-                                        url=file_url,
-                                        matches=list(set(matching_keywords)),
-                                        details={
-                                            "repository_id": repo.id,
-                                            "repository_name": repo.name,
-                                            "file_path": item.path,
-                                            "branch": branch_name,
-                                        },
-                                    )
-                                    self.results["RepositoryFile"].append(result)
+                            if self.debug and progress_callback:
+                                progress_callback(
+                                    f"    Found {len(items)} total items in branch {branch_name}")
 
-                    except Exception as e:
-                        if progress_callback:
-                            progress_callback(f"Warning: Could not search files in {repo.name}: {str(e)}")
+                            if self.debug and progress_callback:
+                                progress_callback(
+                                    f"    Found {len(items)} total items in branch {branch_name}")
+
+                            # Search through files
+                            for item in items:
+                                if item.git_object_type == "blob":  # It's a file
+                                    if self.debug and progress_callback:
+                                        progress_callback(
+                                            f"    🔍 Checking file: {item.path}")
+
+                                    matching_keywords = []
+
+                                    # Check if filename contains keywords
+                                    for keyword in keywords:
+                                        if self._contains_keyword(item.path, keyword):
+                                            matching_keywords.append(keyword)
+
+                                    # Also check file content for text files (optional, can be expensive)
+                                    # Limit content search to reasonable file types
+                                    if not matching_keywords and item.path:
+                                        searchable_extensions = [
+                                            ".txt",
+                                            ".md",
+                                            ".py",
+                                            ".js",
+                                            ".ts",
+                                            ".java",
+                                            ".cs",
+                                            ".cpp",
+                                            ".c",
+                                            ".h",
+                                            ".json",
+                                            ".xml",
+                                            ".yaml",
+                                            ".yml",
+                                            ".sh",
+                                            ".bat",
+                                            ".ps1",
+                                            ".sql",
+                                            ".html",
+                                            ".css",
+                                            ".go",
+                                            ".rb",
+                                            ".php",
+                                        ]
+                                        if any(item.path.lower().endswith(ext) for ext in searchable_extensions):
+                                            try:
+                                                # Get file content
+                                                content_stream = self.git_client.get_item_text(
+                                                    repository_id=repo.id,
+                                                    path=item.path,
+                                                    project=self.project,
+                                                    version_descriptor=version_descriptor,
+                                                )
+                                                if content_stream:
+                                                    content = content_stream.read()
+                                                    if isinstance(content, bytes):
+                                                        content = content.decode(
+                                                            "utf-8", errors="ignore")
+
+                                                    # Check content for keywords
+                                                    for keyword in keywords:
+                                                        if self._contains_keyword(content, keyword):
+                                                            matching_keywords.append(
+                                                                keyword)
+                                            except Exception:
+                                                # Skip files that can't be read
+                                                pass
+
+                                    if matching_keywords:
+                                        # Create direct link to the file
+                                        # URL encode components that might contain spaces
+                                        file_url = (
+                                            f"{self.organization_url}/{quote(self.project)}/_git/{quote(repo.name)}"
+                                            f"?path={quote(item.path)}&version=GB{quote(branch_name)}"
+                                        )
+
+                                        result = SearchResult(
+                                            type="RepositoryFile",
+                                            name=f"{repo.name}: {item.path}",
+                                            project=self.project,
+                                            url=file_url,
+                                            matches=list(
+                                                set(matching_keywords)),
+                                            details={
+                                                "repository_id": repo.id,
+                                                "repository_name": repo.name,
+                                                "file_path": item.path,
+                                                "branch": branch_name,
+                                            },
+                                        )
+                                        self.results["RepositoryFile"].append(
+                                            result)
+
+                        except Exception as e:
+                            if progress_callback:
+                                progress_callback(
+                                    f"Warning: Could not search branch {branch_name} in {repo.name}: {str(e)}"
+                                )
 
                 except Exception as e:
                     if progress_callback:
-                        progress_callback(f"Warning: Error searching repo {repo.name}: {str(e)}")
+                        progress_callback(
+                            f"Warning: Error searching repo {repo.name}: {str(e)}")
 
         except Exception as e:
             if progress_callback:
@@ -203,16 +293,19 @@ class AzureDevOpsSearcher:
             progress_callback("Searching Git commit history...")
 
         try:
-            repositories = self.git_client.get_repositories(project=self.project)
+            repositories = self.git_client.get_repositories(
+                project=self.project)
 
             for idx, repo in enumerate(repositories):
                 if progress_callback:
-                    progress_callback(f"Searching commits in repository {idx + 1}/{len(repositories)}: {repo.name}")
+                    progress_callback(
+                        f"Searching commits in repository {idx + 1}/{len(repositories)}: {repo.name}")
 
                 try:
                     # Get recent commits (limit for performance)
                     # Limit to 100 most recent commits per repo
-                    search_criteria = GitQueryCommitsCriteria(top=100, include_links=True)
+                    search_criteria = GitQueryCommitsCriteria(
+                        top=100, include_links=True)
 
                     commits = self.git_client.get_commits(
                         repository_id=repo.id, search_criteria=search_criteria, project=self.project
@@ -229,8 +322,10 @@ class AzureDevOpsSearcher:
 
                         if matching_keywords:
                             # Get commit details
+                            # URL encode components that might contain spaces
                             commit_url = (
-                                f"{self.organization_url}/{self.project}/_git/{repo.name}/commit/{commit.commit_id}"
+                                f"{self.organization_url}/{quote(self.project)}/_git/{quote(repo.name)}"
+                                f"/commit/{commit.commit_id}"
                             )
 
                             result = SearchResult(
@@ -257,7 +352,8 @@ class AzureDevOpsSearcher:
 
                 except Exception as e:
                     if progress_callback:
-                        progress_callback(f"Warning: Error searching commits in {repo.name}: {str(e)}")
+                        progress_callback(
+                            f"Warning: Error searching commits in {repo.name}: {str(e)}")
 
         except Exception as e:
             if progress_callback:
@@ -290,12 +386,14 @@ class AzureDevOpsSearcher:
                     work_item_ids = [wi.id for wi in query_result.work_items]
 
                     if progress_callback:
-                        progress_callback(f"Checking {len(work_item_ids)} work items for keywords...")
+                        progress_callback(
+                            f"Checking {len(work_item_ids)} work items for keywords...")
 
                     # Batch process work items (Azure DevOps API has limits on batch size)
                     batch_size = 200  # Process 200 work items at a time
                     for batch_start in range(0, len(work_item_ids), batch_size):
-                        batch_end = min(batch_start + batch_size, len(work_item_ids))
+                        batch_end = min(
+                            batch_start + batch_size, len(work_item_ids))
                         batch_ids = work_item_ids[batch_start:batch_end]
 
                         if progress_callback:
@@ -305,11 +403,13 @@ class AzureDevOpsSearcher:
 
                         try:
                             # Get full work items with all fields for this batch
-                            work_items = self.work_item_client.get_work_items(ids=batch_ids, expand="All")
+                            work_items = self.work_item_client.get_work_items(
+                                ids=batch_ids, expand="All")
 
                             for idx, wi in enumerate(work_items):
                                 if progress_callback and (batch_start + idx) > 0 and (batch_start + idx) % 50 == 0:
-                                    progress_callback(f"Checked {batch_start + idx}/{len(work_item_ids)} work items...")
+                                    progress_callback(
+                                        f"Checked {batch_start + idx}/{len(work_item_ids)} work items...")
 
                                 matching_keywords = []
                                 matched_fields = []
@@ -325,25 +425,30 @@ class AzureDevOpsSearcher:
                                             for keyword in keywords:
                                                 if self._contains_keyword(field_str, keyword):
                                                     if keyword not in matching_keywords:
-                                                        matching_keywords.append(keyword)
+                                                        matching_keywords.append(
+                                                            keyword)
                                                     if field_name not in matched_fields:
-                                                        matched_fields.append(field_name)
+                                                        matched_fields.append(
+                                                            field_name)
 
                                 if matching_keywords:
-                                    wi_type = wi.fields.get("System.WorkItemType", "Unknown")
-                                    wi_title = wi.fields.get("System.Title", "Untitled")
+                                    wi_type = wi.fields.get(
+                                        "System.WorkItemType", "Unknown")
+                                    wi_title = wi.fields.get(
+                                        "System.Title", "Untitled")
                                     result = SearchResult(
                                         type="WorkItem",
                                         name=f"{wi_type} #{wi.id}: {wi_title}",
                                         project=self.project,
-                                        url=f"{self.organization_url}/{self.project}/_workitems/edit/{wi.id}",
+                                        url=f"{self.organization_url}/{quote(self.project)}/_workitems/edit/{wi.id}",
                                         matches=matching_keywords,
                                         details={
                                             "id": wi.id,
                                             "type": wi.fields.get("System.WorkItemType"),
                                             "state": wi.fields.get("System.State"),
                                             "assigned_to": (
-                                                wi.fields.get("System.AssignedTo", {}).get("displayName")
+                                                wi.fields.get("System.AssignedTo", {}).get(
+                                                    "displayName")
                                                 if isinstance(wi.fields.get("System.AssignedTo"), dict)
                                                 else None
                                             ),
@@ -354,16 +459,19 @@ class AzureDevOpsSearcher:
                                     self.results["WorkItem"].append(result)
 
                                     if progress_callback:
-                                        progress_callback(f"Found match in work item #{wi.id}")
+                                        progress_callback(
+                                            f"Found match in work item #{wi.id}")
 
                         except Exception as e:
                             if progress_callback:
-                                progress_callback(f"Warning: Error fetching batch {batch_start}-{batch_end}: {str(e)}")
+                                progress_callback(
+                                    f"Warning: Error fetching batch {batch_start}-{batch_end}: {str(e)}")
                             continue  # Continue with next batch
 
             except Exception as e:
                 if progress_callback:
-                    progress_callback(f"Warning: Error searching work items: {str(e)}")
+                    progress_callback(
+                        f"Warning: Error searching work items: {str(e)}")
 
         except Exception as e:
             if progress_callback:
@@ -390,11 +498,13 @@ class AzureDevOpsSearcher:
                 work_item_ids = [wi.id for wi in query_result.work_items]
 
                 if progress_callback:
-                    progress_callback(f"Checking history of {len(work_item_ids)} work items...")
+                    progress_callback(
+                        f"Checking history of {len(work_item_ids)} work items...")
 
                 for idx, wi_id in enumerate(work_item_ids):
                     if progress_callback and idx % 50 == 0:
-                        progress_callback(f"Checked history for {idx}/{len(work_item_ids)} work items...")
+                        progress_callback(
+                            f"Checked history for {idx}/{len(work_item_ids)} work items...")
 
                     try:
                         # Get work item updates (history)
@@ -410,37 +520,47 @@ class AzureDevOpsSearcher:
                                     if isinstance(field_value, dict):
                                         # Check new value
                                         if "newValue" in field_value and field_value["newValue"]:
-                                            value_str = str(field_value["newValue"])
+                                            value_str = str(
+                                                field_value["newValue"])
                                             for keyword in keywords:
                                                 if self._contains_keyword(value_str, keyword):
                                                     if keyword not in matching_keywords:
-                                                        matching_keywords.append(keyword)
-                                                    matched_fields.append(field_name)
+                                                        matching_keywords.append(
+                                                            keyword)
+                                                    matched_fields.append(
+                                                        field_name)
 
                             # Check comments in the revision
                             if hasattr(update, "fields") and update.fields:
-                                history_field = update.fields.get("System.History")
+                                history_field = update.fields.get(
+                                    "System.History")
                                 if history_field and isinstance(history_field, dict):
-                                    new_value = history_field.get("newValue", "")
+                                    new_value = history_field.get(
+                                        "newValue", "")
                                     if new_value:
                                         for keyword in keywords:
                                             if self._contains_keyword(str(new_value), keyword):
                                                 if keyword not in matching_keywords:
-                                                    matching_keywords.append(keyword)
+                                                    matching_keywords.append(
+                                                        keyword)
                                                 if "System.History" not in matched_fields:
-                                                    matched_fields.append("Comment/History")
+                                                    matched_fields.append(
+                                                        "Comment/History")
 
                             if matching_keywords:
                                 # Get the work item details
-                                wi = self.work_item_client.get_work_item(id=wi_id)
+                                wi = self.work_item_client.get_work_item(
+                                    id=wi_id)
 
-                                wi_type = wi.fields.get("System.WorkItemType", "Unknown")
-                                wi_title = wi.fields.get("System.Title", "Untitled")
+                                wi_type = wi.fields.get(
+                                    "System.WorkItemType", "Unknown")
+                                wi_title = wi.fields.get(
+                                    "System.Title", "Untitled")
                                 result = SearchResult(
                                     type="WorkItemHistory",
                                     name=f"{wi_type} #{wi_id} History: {wi_title}",
                                     project=self.project,
-                                    url=f"{self.organization_url}/{self.project}/_workitems/edit/{wi_id}",
+                                    url=f"{self.organization_url}/{quote(self.project)}/_workitems/edit/{wi_id}",
                                     matches=matching_keywords,
                                     details={
                                         "work_item_id": wi_id,
@@ -459,12 +579,14 @@ class AzureDevOpsSearcher:
                     except Exception as e:
                         # Skip individual work items that fail
                         if progress_callback and idx < 5:  # Only show first few errors
-                            progress_callback(f"Warning: Could not check history for work item {wi_id}: {str(e)}")
+                            progress_callback(
+                                f"Warning: Could not check history for work item {wi_id}: {str(e)}")
                         continue
 
         except Exception as e:
             if progress_callback:
-                progress_callback(f"Error searching work item history: {str(e)}")
+                progress_callback(
+                    f"Error searching work item history: {str(e)}")
 
     async def search_pipelines(self, keywords: List[str], progress_callback=None):
         """Search all pipelines for keywords"""
@@ -473,17 +595,20 @@ class AzureDevOpsSearcher:
 
         try:
             # Get all build definitions (pipelines)
-            definitions = self.build_client.get_definitions(project=self.project)
+            definitions = self.build_client.get_definitions(
+                project=self.project)
 
             for idx, definition in enumerate(definitions):
                 if progress_callback:
-                    progress_callback(f"Searching pipeline {idx + 1}/{len(definitions)}: {definition.name}")
+                    progress_callback(
+                        f"Searching pipeline {idx + 1}/{len(definitions)}: {definition.name}")
 
                 # Check if any keyword matches pipeline name or path
                 matching_keywords = []
                 for kw in keywords:
                     if self._contains_keyword(definition.name, kw) or (
-                        definition.path and self._contains_keyword(definition.path, kw)
+                        definition.path and self._contains_keyword(
+                            definition.path, kw)
                     ):
                         matching_keywords.append(kw)
 
@@ -492,7 +617,7 @@ class AzureDevOpsSearcher:
                         type="Pipeline",
                         name=definition.name,
                         project=self.project,
-                        url=f"{self.organization_url}/{self.project}/_build?definitionId={definition.id}",
+                        url=f"{self.organization_url}/{quote(self.project)}/_build?definitionId={definition.id}",
                         matches=matching_keywords,
                         details={
                             "id": definition.id,
@@ -520,13 +645,15 @@ class AzureDevOpsSearcher:
 
             for idx, build in enumerate(builds):
                 if progress_callback and idx % 10 == 0:
-                    progress_callback(f"Searched {idx}/{len(builds)} builds...")
+                    progress_callback(
+                        f"Searched {idx}/{len(builds)} builds...")
 
                 # Check if any keyword matches build definition name or source branch
                 matching_keywords = []
                 for kw in keywords:
                     if (build.definition and self._contains_keyword(build.definition.name, kw)) or (
-                        build.source_branch and self._contains_keyword(build.source_branch, kw)
+                        build.source_branch and self._contains_keyword(
+                            build.source_branch, kw)
                     ):
                         matching_keywords.append(kw)
 
@@ -535,7 +662,8 @@ class AzureDevOpsSearcher:
                         type="Build",
                         name=f"{build.definition.name if build.definition else 'Unknown'} - Build {build.build_number}",
                         project=self.project,
-                        url=build._links.additional_properties.get("web", {}).get("href", ""),
+                        url=build._links.additional_properties.get(
+                            "web", {}).get("href", ""),
                         matches=matching_keywords,
                         details={
                             "id": build.id,
@@ -553,31 +681,335 @@ class AzureDevOpsSearcher:
                 progress_callback(f"Error searching builds: {str(e)}")
 
     async def search_wikis(self, keywords: List[str], progress_callback=None):
-        """Search wiki pages for keywords"""
+        """Search wiki files for keywords in file names and content"""
         if progress_callback:
             progress_callback("Searching wiki pages...")
 
         try:
-            # Get all repositories (wikis are Git repositories)
-            repositories = self.git_client.get_repositories(project=self.project)
-            wiki_repos = [repo for repo in repositories if repo.name.endswith(".wiki")]
+            # First try to get project wikis (non-Git backed wikis)
+            try:
+                all_wikis = self.wiki_client.get_all_wikis(
+                    project=self.project)
 
-            for repo in wiki_repos:
+                # Filter out code wikis (Git-backed) - they have type "codeWiki"
+                # Project wikis have type "projectWiki"
+                project_wikis = [w for w in all_wikis if hasattr(
+                    w, "type") and w.type == "projectWiki"]
+
+                if self.debug and progress_callback:
+                    progress_callback(
+                        f"Found {len(all_wikis)} total wikis ({len(project_wikis)} project wikis)")
+
+                for wiki in project_wikis:
+                    if progress_callback:
+                        progress_callback(
+                            f"Searching project wiki: {wiki.name}")
+
+                    try:
+                        # Get the page hierarchy starting from root
+                        # Use recursion_level to get all pages recursively
+                        root_page_response = self.wiki_client.get_page(
+                            project=self.project,
+                            wiki_identifier=wiki.id,
+                            path="/",
+                            recursion_level="full",
+                            include_content=False,
+                        )
+
+                        # The response has a 'page' attribute that contains the actual WikiPage object
+                        if not hasattr(root_page_response, "page"):
+                            if self.debug and progress_callback:
+                                progress_callback(
+                                    f"  Warning: No 'page' attribute in response for wiki {wiki.name}")
+                            continue
+
+                        root_page = root_page_response.page
+
+                        # Collect all pages from the hierarchy
+                        pages_to_search = []
+
+                        def collect_pages(page, depth=0):
+                            """Recursively collect all pages from the hierarchy"""
+                            pages_to_search.append(page)
+                            # Check for sub_pages attribute
+                            if hasattr(page, "sub_pages") and page.sub_pages:
+                                for sub_page in page.sub_pages:
+                                    collect_pages(sub_page, depth + 1)
+
+                        collect_pages(root_page)
+
+                        if self.debug and progress_callback:
+                            progress_callback(
+                                f"  Collected {len(pages_to_search)} pages from wiki")
+
+                        for page in pages_to_search:
+                            page_path = page.path if hasattr(
+                                page, "path") else "/"
+
+                            if self.debug and progress_callback:
+                                progress_callback(
+                                    f"    🔍 Checking wiki page: {page_path}")
+
+                            matching_keywords = []
+
+                            # Check page path/name for keywords
+                            if page_path:
+                                for keyword in keywords:
+                                    if self._contains_keyword(page_path, keyword):
+                                        matching_keywords.append(keyword)
+
+                            # Get page content to search
+                            try:
+                                page_response = self.wiki_client.get_page(
+                                    project=self.project,
+                                    wiki_identifier=wiki.id,
+                                    path=page_path,
+                                    include_content=True,
+                                )
+
+                                # The response has a 'page' attribute with the actual content
+                                if page_response and hasattr(page_response, "page"):
+                                    page_obj = page_response.page
+                                    if hasattr(page_obj, "content"):
+                                        page_content = page_obj.content
+                                        # Check content for keywords
+                                        for keyword in keywords:
+                                            if self._contains_keyword(page_content, keyword):
+                                                if keyword not in matching_keywords:
+                                                    matching_keywords.append(
+                                                        keyword)
+                            except Exception as e:
+                                if self.debug and progress_callback:
+                                    progress_callback(
+                                        f"    Warning: Could not read page {page_path}: {str(e)}")
+
+                            if matching_keywords:
+                                # Get the URL from the page object itself
+                                # The WikiPage object has a remote_url attribute with the actual URL
+                                wiki_url = None
+                                if hasattr(page, "remote_url") and page.remote_url:
+                                    wiki_url = page.remote_url
+                                elif hasattr(page, "url") and page.url:
+                                    wiki_url = page.url
+                                else:
+                                    # Fallback: construct URL using page ID if available
+                                    page_id = page.id if hasattr(
+                                        page, "id") else None
+                                    if page_id:
+                                        wiki_url = (
+                                            f"{self.organization_url}/{quote(self.project)}/_wiki/wikis/"
+                                            f"{quote(wiki.name)}/{page_id}"
+                                        )
+                                    else:
+                                        # Last resort: use path-based URL with proper encoding
+                                        wiki_url = (
+                                            f"{self.organization_url}/{quote(self.project)}/_wiki/wikis/"
+                                            f"{quote(wiki.name)}?pagePath={quote(page_path)}"
+                                        )
+
+                                result = SearchResult(
+                                    type="WikiPage",
+                                    name=f"{wiki.name}: {page_path}",
+                                    project=self.project,
+                                    url=wiki_url,
+                                    matches=list(set(matching_keywords)),
+                                    details={
+                                        "wiki_name": wiki.name,
+                                        "page_path": page_path,
+                                    },
+                                )
+                                self.results["WikiPage"].append(result)
+
+                    except Exception as e:
+                        if progress_callback:
+                            progress_callback(
+                                f"Warning: Error searching project wiki {wiki.name}: {str(e)}")
+
+            except Exception as e:
+                if self.debug and progress_callback:
+                    progress_callback(f"Could not get project wikis: {str(e)}")
+
+            # Also search for code wikis (Git repositories with .wiki suffix)
+            repositories = self.git_client.get_repositories(
+                project=self.project)
+            wiki_repos = [
+                repo for repo in repositories if repo.name.endswith(".wiki")]
+
+            if self.debug and progress_callback:
+                progress_callback(
+                    f"Found {len(wiki_repos)} code wiki repositories")
+                if wiki_repos:
+                    for wr in wiki_repos:
+                        progress_callback(
+                            f"  Code wiki: {wr.name} (id: {wr.id})")
+
+            for wiki_repo in wiki_repos:
                 if progress_callback:
-                    progress_callback(f"Searching wiki: {repo.name}")
+                    progress_callback(f"Searching wiki: {wiki_repo.name}")
 
-                for keyword in keywords:
-                    # Wiki search would require reading wiki pages
-                    # For simplicity, we're flagging wiki repos that exist
-                    result = SearchResult(
-                        type="Wiki",
-                        name=repo.name,
-                        project=self.project,
-                        url=f"{self.organization_url}/{self.project}/_wiki/wikis/{repo.name}",
-                        matches=[keyword],
-                        details={"repository_id": repo.id},
-                    )
-                    self.results["Wiki"].append(result)
+                try:
+                    # Simple branch class for fallback
+                    class SimpleBranch:
+                        def __init__(self, name):
+                            self.name = name
+
+                    # Determine which branches to search
+                    if self.all_branches:
+                        # Get all branches for this wiki repository
+                        try:
+                            branches = self.git_client.get_branches(
+                                repository_id=wiki_repo.id, project=self.project)
+                            if self.debug and progress_callback:
+                                progress_callback(
+                                    f"  Found {len(branches)} branches via API")
+                        except Exception as e:
+                            # If we can't get branches, fall back to default branch
+                            if self.debug and progress_callback:
+                                progress_callback(
+                                    f"  Could not get branches via API: {str(e)}")
+                            branches = []
+                            if wiki_repo.default_branch:
+                                branches = [SimpleBranch(
+                                    wiki_repo.default_branch)]
+
+                        # If no branches found, try common wiki branch names
+                        if not branches:
+                            branches = [SimpleBranch(
+                                "refs/heads/wikiMaster"), SimpleBranch("refs/heads/main")]
+                    else:
+                        # Only search default branch or wikiMaster
+                        if wiki_repo.default_branch:
+                            branches = [SimpleBranch(wiki_repo.default_branch)]
+                        else:
+                            branches = [SimpleBranch("refs/heads/wikiMaster")]
+                        if self.debug and progress_callback:
+                            progress_callback(
+                                f"  Searching default wiki branch only: {branches[0].name}")
+
+                    # Search through all branches
+                    for branch in branches:
+                        branch_name = branch.name.replace("refs/heads/", "")
+
+                        # Only show branch message if searching all branches or in debug mode
+                        if (self.all_branches or self.debug) and progress_callback:
+                            progress_callback(
+                                f"  → Searching wiki branch: {branch_name}")
+
+                        # Create version descriptor
+                        version_descriptor = GitVersionDescriptor(
+                            version=branch_name, version_type="branch")
+
+                        # Get all items (files) in the wiki repository for this branch
+                        try:
+                            if self.debug and progress_callback:
+                                progress_callback(
+                                    f"    Attempting to get items from branch {branch_name}...")
+
+                            # Get all items recursively (including files in subdirectories)
+                            items = self.git_client.get_items(
+                                repository_id=wiki_repo.id,
+                                project=self.project,
+                                version_descriptor=version_descriptor,
+                                recursion_level="Full",  # Get all files recursively
+                            )
+
+                            if self.debug and progress_callback:
+                                progress_callback(
+                                    f"    Found {len(items)} total items in branch {branch_name}")
+
+                            # Search through wiki files
+                            for item in items:
+                                if item.git_object_type == "blob":  # It's a file
+                                    if self.debug and progress_callback:
+                                        progress_callback(
+                                            f"    🔍 Checking file: {item.path}")
+
+                                    matching_keywords = []
+
+                                    # Check if filename contains keywords
+                                    for keyword in keywords:
+                                        if self._contains_keyword(item.path, keyword):
+                                            matching_keywords.append(keyword)
+
+                                    # Always check file content for text files (not just if filename didn't match)
+                                    if item.path:
+                                        # Wiki files are usually markdown or other text files
+                                        searchable_extensions = [
+                                            ".md",
+                                            ".txt",
+                                            ".html",
+                                            ".json",
+                                            ".xml",
+                                            ".yaml",
+                                            ".yml",
+                                        ]
+                                        if any(item.path.lower().endswith(ext) for ext in searchable_extensions):
+                                            try:
+                                                # Get file content
+                                                content_stream = self.git_client.get_item_text(
+                                                    repository_id=wiki_repo.id,
+                                                    path=item.path,
+                                                    project=self.project,
+                                                    version_descriptor=version_descriptor,
+                                                )
+                                                if content_stream:
+                                                    content = content_stream.read()
+                                                    if isinstance(content, bytes):
+                                                        content = content.decode(
+                                                            "utf-8", errors="ignore")
+
+                                                    # Check content for keywords
+                                                    for keyword in keywords:
+                                                        if self._contains_keyword(content, keyword):
+                                                            if keyword not in matching_keywords:
+                                                                matching_keywords.append(
+                                                                    keyword)
+                                            except Exception as e:
+                                                # Log files that can't be read for debugging
+                                                if progress_callback:
+                                                    progress_callback(
+                                                        f"    Warning: Could not read {item.path}: {str(e)}"
+                                                    )
+
+                                    if matching_keywords:
+                                        # Create direct link to the wiki page
+                                        # Remove .md extension and convert path for wiki URL
+                                        wiki_path = item.path.replace(
+                                            ".md", "").replace("\\", "/")
+                                        wiki_name = wiki_repo.name.replace(
+                                            ".wiki", "")
+                                        # URL encode components that might contain spaces
+                                        wiki_url = (
+                                            f"{self.organization_url}/{quote(self.project)}/_wiki/wikis/"
+                                            f"{quote(wiki_name)}?pagePath={quote(wiki_path)}"
+                                        )
+
+                                        result = SearchResult(
+                                            type="WikiPage",
+                                            name=f"{wiki_name}: {wiki_path}",
+                                            project=self.project,
+                                            url=wiki_url,
+                                            matches=list(
+                                                set(matching_keywords)),
+                                            details={
+                                                "wiki_name": wiki_name,
+                                                "page_path": wiki_path,
+                                                "file_path": item.path,
+                                                "branch": branch_name,
+                                            },
+                                        )
+                                        self.results["WikiPage"].append(result)
+
+                        except Exception as e:
+                            if progress_callback:
+                                progress_callback(
+                                    f"Warning: Could not search branch {branch_name} in wiki {wiki_repo.name}: {str(e)}"
+                                )
+
+                except Exception as e:
+                    if progress_callback:
+                        progress_callback(
+                            f"Warning: Error searching wiki {wiki_repo.name}: {str(e)}")
 
         except Exception as e:
             if progress_callback:
@@ -585,8 +1017,14 @@ class AzureDevOpsSearcher:
 
     async def search_all(self, keywords: List[str], progress_callback=None):
         """Search all artifact types concurrently"""
+        # Record start time
+        self.scan_start_time = datetime.now()
+
         if progress_callback:
-            progress_callback(f"Starting search for {len(keywords)} keywords across all artifacts...")
+            progress_callback(
+                f"Starting search for {len(keywords)} keywords across all artifacts...")
+            progress_callback(
+                f"Scan started at: {self.scan_start_time.strftime('%Y-%m-%d %H:%M:%S')}")
 
         # Run all searches concurrently for better performance
         await asyncio.gather(
@@ -600,8 +1038,15 @@ class AzureDevOpsSearcher:
             return_exceptions=True,
         )
 
+        # Record end time
+        self.scan_end_time = datetime.now()
+        scan_duration = self.scan_end_time - self.scan_start_time
+
         if progress_callback:
             progress_callback("Search complete!")
+            progress_callback(
+                f"Scan ended at: {self.scan_end_time.strftime('%Y-%m-%d %H:%M:%S')}")
+            progress_callback(f"Total scan duration: {scan_duration}")
 
     def get_sorted_results(self) -> Dict[str, List[SearchResult]]:
         """Get results sorted by type"""
@@ -629,6 +1074,15 @@ class AzureDevOpsSearcher:
         print("SEARCH RESULTS")
         print("=" * 80)
 
+        # Print timing information
+        if self.scan_start_time and self.scan_end_time:
+            scan_duration = self.scan_end_time - self.scan_start_time
+            print(
+                f"\n⏱️  Scan Start Time: {self.scan_start_time.strftime('%Y-%m-%d %H:%M:%S')}")
+            print(
+                f"⏱️  Scan End Time:   {self.scan_end_time.strftime('%Y-%m-%d %H:%M:%S')}")
+            print(f"⏱️  Total Duration:  {scan_duration}")
+
         total_count = sum(len(results) for results in sorted_results.values())
         print(f"\nTotal results found: {total_count}")
 
@@ -643,7 +1097,8 @@ class AzureDevOpsSearcher:
                 print(f"  🔍 Keywords: {', '.join(result.matches)}")
                 if result.details:
                     details_str = ", ".join(
-                        [f"{k}: {v}" for k, v in result.details.items() if k not in ["repository_id", "file_path"]]
+                        [f"{k}: {v}" for k, v in result.details.items() if k not in [
+                            "repository_id", "file_path"]]
                     )
                     if details_str:
                         print(f"  ℹ️  Details: {details_str}")
@@ -659,18 +1114,33 @@ class AzureDevOpsSearcher:
         with open(filename, "w", encoding="utf-8") as f:
             # Header
             f.write("# Azure DevOps Search Results\n\n")
-            f.write(f"**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+            f.write(
+                f"**Generated:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
             f.write(f"**Organization:** {self.organization_url}\n\n")
             f.write(f"**Project:** {self.project}\n\n")
             f.write(f"**Keywords:** {', '.join(keywords)}\n\n")
-            f.write(f"**Case Sensitive:** {'Yes' if case_sensitive else 'No'}\n\n")
+            f.write(
+                f"**Case Sensitive:** {'Yes' if case_sensitive else 'No'}\n\n")
+            f.write(
+                f"**All Branches:** {'Yes' if self.all_branches else 'No (default branch only)'}\n\n")
+
+            # Add timing information
+            if self.scan_start_time and self.scan_end_time:
+                scan_duration = self.scan_end_time - self.scan_start_time
+                f.write(
+                    f"**Scan Start Time:** {self.scan_start_time.strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+                f.write(
+                    f"**Scan End Time:** {self.scan_end_time.strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+                f.write(f"**Total Scan Duration:** {scan_duration}\n\n")
+
             f.write(f"**Total Results:** {total_count}\n\n")
             f.write("---\n\n")
 
             # Table of Contents
             f.write("## Table of Contents\n\n")
             for result_type, results in sorted_results.items():
-                f.write(f"- [{result_type}](#{result_type.lower().replace(' ', '-')}) ({len(results)} results)\n")
+                f.write(
+                    f"- [{result_type}](#{result_type.lower().replace(' ', '-')}) ({len(results)} results)\n")
             f.write("\n---\n\n")
 
             # Results by type
@@ -680,8 +1150,10 @@ class AzureDevOpsSearcher:
 
                 for i, result in enumerate(results, 1):
                     f.write(f"### {i}. {result.name}\n\n")
-                    f.write(f"**Direct Link:** [{result.url}]({result.url})\n\n")
-                    f.write(f"**Matching Keywords:** {', '.join(result.matches)}\n\n")
+                    f.write(
+                        f"**Direct Link:** [{result.url}]({result.url})\n\n")
+                    f.write(
+                        f"**Matching Keywords:** {', '.join(result.matches)}\n\n")
 
                     if result.details:
                         filtered_details = {
@@ -702,7 +1174,8 @@ def load_keywords(filepath: str = "keyterms.txt") -> List[str]:
     """Load keywords from a file"""
     try:
         with open(filepath, "r", encoding="utf-8") as f:
-            keywords = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
+            keywords = [line.strip() for line in f if line.strip()
+                        and not line.strip().startswith("#")]
         return keywords
     except FileNotFoundError:
         print(f"Error: Could not find {filepath}")
@@ -725,18 +1198,37 @@ async def main():
         project = sys.argv[2]
         pat = sys.argv[3]
         keyterms_file = sys.argv[4] if len(sys.argv) > 4 else "keyterms.txt"
-        case_sensitive = sys.argv[5].lower() == "true" if len(sys.argv) > 5 else False
+        case_sensitive = sys.argv[5].lower() == "true" if len(
+            sys.argv) > 5 else False
+        debug = sys.argv[6].lower() == "true" if len(sys.argv) > 6 else False
+        all_branches = sys.argv[7].lower() == "true" if len(
+            sys.argv) > 7 else False
     else:
-        print("\nUsage: python azdo_scraper.py <organization_url> <project> <pat> [keyterms_file] [case_sensitive]")
-        print("\nExample: python azdo_scraper.py https://dev.azure.com/myorg MyProject my-pat-token keyterms.txt true")
+        print(
+            "\nUsage: python azdo_scraper.py <organization_url> <project> <pat> "
+            "[keyterms_file] [case_sensitive] [debug] [all_branches]"
+        )
+        print(
+            "\nExample: python azdo_scraper.py https://dev.azure.com/myorg MyProject "
+            "my-pat-token keyterms.txt true false true"
+        )
         print("\nAlternatively, you can enter the details interactively:\n")
 
-        organization_url = input("Enter Azure DevOps organization URL (e.g., https://dev.azure.com/myorg): ").strip()
+        organization_url = input(
+            "Enter Azure DevOps organization URL (e.g., https://dev.azure.com/myorg): ").strip()
         project = input("Enter project name: ").strip()
         pat = input("Enter Personal Access Token (PAT): ").strip()
-        keyterms_file = input("Enter keyterms file path (default: keyterms.txt): ").strip() or "keyterms.txt"
-        case_sensitive_input = input("Case sensitive search? (true/false, default: false): ").strip().lower()
+        keyterms_file = input(
+            "Enter keyterms file path (default: keyterms.txt): ").strip() or "keyterms.txt"
+        case_sensitive_input = input(
+            "Case sensitive search? (true/false, default: false): ").strip().lower()
         case_sensitive = case_sensitive_input == "true"
+        debug_input = input(
+            "Enable debug logging? (true/false, default: false): ").strip().lower()
+        debug = debug_input == "true"
+        all_branches_input = input(
+            "Search all branches? (true/false, default: false): ").strip().lower()
+        all_branches = all_branches_input == "true"
 
     # Validate inputs
     if not organization_url or not project or not pat:
@@ -753,9 +1245,12 @@ async def main():
 
     print(f"Loaded {len(keywords)} keywords: {', '.join(keywords)}")
     print(f"Case sensitive search: {case_sensitive}")
+    print(f"Debug logging: {debug}")
+    print(f"Search all branches: {all_branches}")
 
     # Create searcher and run search
-    searcher = AzureDevOpsSearcher(organization_url, project, pat, case_sensitive)
+    searcher = AzureDevOpsSearcher(
+        organization_url, project, pat, case_sensitive, debug, all_branches)
 
     print("\nStarting search...\n")
     await searcher.search_all(keywords, progress_callback=progress_printer)

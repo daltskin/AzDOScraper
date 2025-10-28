@@ -18,6 +18,8 @@ help:
 	@echo "Example usage:"
 	@echo "  make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=token run"
 	@echo "  make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=token CASE_SENSITIVE=true run"
+	@echo "  make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=token DEBUG=true run"
+	@echo "  make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=token ALL_BRANCHES=true run"
 
 # Install production dependencies
 install:
@@ -73,20 +75,20 @@ test:
 run:
 ifndef AZDO_ORG
 	@echo "Error: AZDO_ORG is not set"
-	@echo "Usage: make AZDO_ORG=<org_url> AZDO_PROJECT=<project> AZDO_PAT=<token> [CASE_SENSITIVE=true|false] run"
+	@echo "Usage: make AZDO_ORG=<org_url> AZDO_PROJECT=<project> AZDO_PAT=<token> [CASE_SENSITIVE=true|false] [DEBUG=true|false] [ALL_BRANCHES=true|false] run"
 	@exit 1
 endif
 ifndef AZDO_PROJECT
 	@echo "Error: AZDO_PROJECT is not set"
-	@echo "Usage: make AZDO_ORG=<org_url> AZDO_PROJECT=<project> AZDO_PAT=<token> [CASE_SENSITIVE=true|false] run"
+	@echo "Usage: make AZDO_ORG=<org_url> AZDO_PROJECT=<project> AZDO_PAT=<token> [CASE_SENSITIVE=true|false] [DEBUG=true|false] [ALL_BRANCHES=true|false] run"
 	@exit 1
 endif
 ifndef AZDO_PAT
 	@echo "Error: AZDO_PAT is not set"
-	@echo "Usage: make AZDO_ORG=<org_url> AZDO_PROJECT=<project> AZDO_PAT=<token> [CASE_SENSITIVE=true|false] run"
+	@echo "Usage: make AZDO_ORG=<org_url> AZDO_PROJECT=<project> AZDO_PAT=<token> [CASE_SENSITIVE=true|false] [DEBUG=true|false] [ALL_BRANCHES=true|false] run"
 	@exit 1
 endif
-	python3 azdo_scraper.py "$(AZDO_ORG)" "$(AZDO_PROJECT)" "$(AZDO_PAT)" keyterms.txt $(CASE_SENSITIVE)
+	python3 azdo_scraper.py "$(AZDO_ORG)" "$(AZDO_PROJECT)" "$(AZDO_PAT)" keyterms.txt $(CASE_SENSITIVE) $(DEBUG) $(ALL_BRANCHES)
 
 # Upgrade dependencies to latest versions
 upgrade-deps:
