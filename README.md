@@ -67,12 +67,12 @@ python azdo_scraper.py <organization_url> <project> <pat> [keyterms_file] [case_
 
 Case-insensitive search (default):
 ```bash
-python azdo_scraper.py https://dev.azure.com/myorg MyProject dj2k3n4m5n6o7p8q9r0s1t2u3v4w5x6y7z8a9b0c keyterms.txt
+python azdo_scraper.py https://dev.azure.com/myorg MyProject your_token keyterms.txt
 ```
 
 Case-sensitive search:
 ```bash
-python azdo_scraper.py https://dev.azure.com/myorg MyProject dj2k3n4m5n6o7p8q9r0s1t2u3v4w5x6y7z8a9b0c keyterms.txt true
+python azdo_scraper.py https://dev.azure.com/myorg MyProject your_token keyterms.txt true
 ```
 
 ### Using Make
