@@ -13,13 +13,13 @@ A Python application that searches all Azure DevOps artefacts for specified keyw
 - **URL Encoding**: Properly handles spaces and special characters in artifact names
 - **Markdown Report Generation**: Automatically saves results to timestamped markdown files
 - **Comprehensive Coverage**: Searches across:
-  - Git repositories (file names and content)
+  - Git repositories (file names and content across all branches)
   - Work items (all fields including custom fields)
-  - Commit history
+  - Commit history (messages, author names, and author emails across all branches)
   - Work item update history
   - Pipelines (build definitions)
   - Build artefacts
-  - Project wikis
+  - Project wikis (including code wikis across all branches)
 - **Sorted Results**: Returns results organized by artifact type with direct links
 - **Flexible Input**: Accepts Azure DevOps project name and PAT token as inputs
 - **Keyword File Support**: Reads search keywords from a configurable file
@@ -235,6 +235,9 @@ make AZDO_ORG=... AZDO_PROJECT=... AZDO_PAT=... ALL_BRANCHES=true run
 **Considerations:**
 - **Default (ALL_BRANCHES=false)**: Faster, searches only default branch
 - **ALL_BRANCHES=true**: Slower but more comprehensive, searches all branches
+  - Repository files: Searches all branches for file content
+  - Commit history: 1000 commits per branch (vs 100 for default branch only)
+  - Code wikis: Searches all wiki branches
 - Recommended: Use default mode unless you need to find keywords in feature branches
 
 ## Performance
@@ -249,6 +252,24 @@ The application uses asynchronous operations to search multiple artifact types c
 - The application automatically batches large work item queries for optimal API usage
 
 ## Recent Improvements
+
+### Branch Support (ALL_BRANCHES)
+- Comprehensive branch support for all Git-based searches
+- Repository file search: Find keywords in files across all branches
+- Commit history search: Search commits across all branches with 1000 commits per branch (10x increase)
+- Code wiki search: Search wiki content across all branches
+- Branch names included in results for better context
+- Default mode searches only default branch for optimal performance
+
+### Enhanced Commit Search
+- Now searches commit author names and emails in addition to commit messages
+- Find all commits by a specific person or email domain
+- Track commits from contractors, partners, or specific organizations
+- Author email included in commit result details
+- Use cases:
+  - Search for "john.doe@company.com" to find all commits by that author
+  - Search for "contractor.com" to track commits from contractors
+  - Search for person names to find their contributions
 
 ### URL Encoding
 All generated URLs now properly encode spaces and special characters, ensuring clickable links work correctly even when:
@@ -270,6 +291,9 @@ All generated URLs now properly encode spaces and special characters, ensuring c
 ## Limitations
 
 - Build search is limited to the 100 most recent builds for performance
+- Commit search limits:
+  - Default mode: 100 commits from default branch
+  - ALL_BRANCHES mode: 1000 commits per branch
 - Repository content search requires additional Azure DevOps Search API setup for full-text search
 - The free version of Azure DevOps may have API rate limits
 - Generated markdown reports are saved locally and excluded from version control (via `.gitignore`)
