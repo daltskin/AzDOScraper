@@ -13,12 +13,14 @@ from datetime import datetime
 from urllib.parse import quote
 
 from azure.devops.connection import Connection
-from azure.devops.v7_0.git import GitClient
-from azure.devops.v7_0.git.models import GitVersionDescriptor, GitQueryCommitsCriteria
-from azure.devops.v7_0.work_item_tracking import WorkItemTrackingClient
-from azure.devops.v7_0.pipelines import PipelinesClient
-from azure.devops.v7_0.build import BuildClient
-from azure.devops.v7_0.wiki import WikiClient
+from azure.devops.v7_1.git import GitClient
+from azure.devops.v7_1.git.models import GitVersionDescriptor, GitQueryCommitsCriteria
+from azure.devops.v7_1.work_item_tracking import WorkItemTrackingClient
+from azure.devops.v7_1.pipelines import PipelinesClient
+from azure.devops.v7_1.build import BuildClient
+from azure.devops.v7_1.wiki import WikiClient
+from azure.devops.v7_1.search import SearchClient
+from azure.devops.v7_1.search.models import CodeSearchRequest
 from msrest.authentication import BasicAuthentication
 
 
@@ -74,6 +76,7 @@ class AzureDevOpsSearcher:
         self.build_client: BuildClient = self.connection.clients.get_build_client()
         self.pipelines_client: PipelinesClient = self.connection.clients.get_pipelines_client()
         self.wiki_client: WikiClient = self.connection.clients.get_wiki_client()
+        self.search_client: SearchClient = self.connection.clients_v7_1.get_search_client()
 
         self.results: Dict[str, List[SearchResult]] = defaultdict(list)
 
@@ -96,11 +99,202 @@ class AzureDevOpsSearcher:
             return keyword in text
         return keyword.lower() in text.lower()
 
+    def _check_search_api_available(self) -> bool:
+        """
+        Check if Azure DevOps Search API is available for this organization.
+        Returns True if available, False otherwise.
+        """
+        try:
+            # Try to make a minimal search request to test if Search API is enabled
+            request = CodeSearchRequest(search_text="test", top=1, skip=0, filters={"Project": [self.project]})
+
+            # If this succeeds without error, Search API is available
+            self.search_client.fetch_code_search_results(request)
+            return True
+        except Exception:
+            return False
+
+    async def _search_code_with_search_api(self, keywords: List[str], progress_callback=None) -> bool:
+        """
+        Search code using Azure DevOps Search API (if available).
+        Returns True if successful, False if Search API not available or fails.
+        """
+        if progress_callback:
+            progress_callback("Attempting to use Azure DevOps Search API...")
+
+        try:
+            for keyword in keywords:
+                if progress_callback:
+                    progress_callback(f"  Searching for '{keyword}' via Search API...")
+
+                # Build search query
+                # Note: Azure DevOps Search API is case-insensitive by default and doesn't
+                # support true case-sensitive searching. If case_sensitive is True, we'll
+                # need to post-filter results by fetching file content and checking manually.
+                search_query = keyword
+
+                # Create search request using SDK model
+                request = CodeSearchRequest(
+                    search_text=search_query,
+                    top=1000,  # Max results per request
+                    skip=0,
+                    filters={"Project": [self.project]},
+                )
+
+                # Execute search using SearchClient
+                response = self.search_client.fetch_code_search_results(request)
+
+                if not response or not response.results:
+                    if progress_callback:
+                        progress_callback(f"  No results found for '{keyword}'")
+                    continue
+
+                results = response.results
+
+                if progress_callback:
+                    progress_callback(
+                        f"  Found {len(results)} results via Search API"
+                        + (" (will filter for case-sensitive match)" if self.case_sensitive else "")
+                    )
+
+                # Process results
+                for result in results:
+                    try:
+                        # Convert all values to strings to handle potential bytes objects
+                        repository_name = (
+                            str(result.repository.name) if result.repository and result.repository.name else "Unknown"
+                        )
+                        project_name = (
+                            str(result.project.name) if result.project and result.project.name else self.project
+                        )
+                        file_path = str(result.path) if result.path else ""
+
+                        # Extract branch name from version object
+                        branch = ""
+                        if result.versions and len(result.versions) > 0:
+                            version_obj = result.versions[0]
+                            if hasattr(version_obj, "branch_name"):
+                                branch = str(version_obj.branch_name)
+                            else:
+                                branch = str(version_obj)
+
+                        # If case-sensitive search is enabled, verify the match by checking file content
+                        # Azure DevOps Search API is case-insensitive, so we need to manually verify
+                        if self.case_sensitive:
+                            try:
+                                # Get the repository object to fetch file content
+                                repositories = self.git_client.get_repositories(project=project_name)
+                                repo = next((r for r in repositories if r.name == repository_name), None)
+
+                                if repo:
+                                    # Create version descriptor for the branch
+                                    from azure.devops.v7_1.git.models import GitVersionDescriptor
+
+                                    version_descriptor = GitVersionDescriptor(version=branch, version_type="branch")
+
+                                    # Get file content
+                                    content_stream = self.git_client.get_item_text(
+                                        repository_id=repo.id,
+                                        path=file_path,
+                                        project=project_name,
+                                        version_descriptor=version_descriptor,
+                                    )
+
+                                    if content_stream:
+                                        # Read content from iterator
+                                        content_bytes = b"".join(content_stream)
+                                        content = content_bytes.decode("utf-8", errors="ignore")
+
+                                        # Check if keyword exists with exact case
+                                        if keyword not in content:
+                                            # Case-sensitive match failed, skip this result
+                                            continue
+                                else:
+                                    # Couldn't find repository, skip this result
+                                    continue
+                            except Exception:
+                                # If we can't verify, skip this result to be safe
+                                continue
+
+                        # Build URL to the file
+                        if branch and file_path:
+                            file_url = (
+                                f"{self.organization_url}/{quote(project_name)}/_git/{quote(repository_name)}"
+                                f"?path={quote(file_path)}&version=GB{quote(branch)}"
+                            )
+                        else:
+                            file_url = (
+                                f"{self.organization_url}/{quote(project_name)}/_git/{quote(repository_name)}"
+                                f"?path={quote(file_path)}"
+                            )
+
+                        # Check if we already have this result
+                        existing = any(
+                            r.url == file_url and r.type == "RepositoryFile" for r in self.results["RepositoryFile"]
+                        )
+
+                        if not existing:
+                            search_result = SearchResult(
+                                type="RepositoryFile",
+                                name=f"{repository_name}: {file_path}",
+                                project=project_name,
+                                url=file_url,
+                                matches=[keyword],
+                                details={
+                                    "repository_name": repository_name,
+                                    "file_path": file_path,
+                                    "branch": branch or "default",
+                                    "search_method": "Azure DevOps Search API",
+                                },
+                            )
+                            self.results["RepositoryFile"].append(search_result)
+                        else:
+                            # Add keyword to existing result
+                            for r in self.results["RepositoryFile"]:
+                                if r.url == file_url and keyword not in r.matches:
+                                    r.matches.append(keyword)
+
+                    except Exception as e:
+                        if progress_callback:
+                            progress_callback(f"  Warning: Error processing Search API result: {str(e)}")
+                        continue
+
+            if progress_callback:
+                progress_callback("✓ Search API completed successfully")
+            return True
+
+        except Exception as e:
+            if progress_callback:
+                progress_callback(f"Search API error: {str(e)}, falling back to direct file search")
+            return False
+
     async def search_repositories(self, keywords: List[str], progress_callback=None):
         """Search all Git repositories for keywords in file names and content"""
         if progress_callback:
             progress_callback("Searching Git repositories...")
 
+        # Try Azure DevOps Search API first (if available)
+        if self._check_search_api_available():
+            if progress_callback:
+                progress_callback("✓ Azure DevOps Search API is available - using for faster search")
+
+            search_api_success = await self._search_code_with_search_api(keywords, progress_callback)
+
+            if search_api_success:
+                if progress_callback:
+                    progress_callback("Search completed using Azure DevOps Search API")
+                return
+
+            if progress_callback:
+                progress_callback("Falling back to direct repository file search...")
+
+        if not self._check_search_api_available() and progress_callback:
+            progress_callback(
+                "Azure DevOps Search API not available - using direct file search "
+                "(consider enabling Search API for better performance)"
+            )
+
+        # Fallback to direct repository search
         try:
             repositories = self.git_client.get_repositories(project=self.project)
 
@@ -418,10 +612,7 @@ class AzureDevOpsSearcher:
             wiql = {"query": wiql_query}
 
             try:
-                # Get work items (limit to 500 for performance)
-                # query_result = self.work_item_client.query_by_wiql(
-                #     wiql, top=500)
-
+                # Get work items
                 query_result = self.work_item_client.query_by_wiql(wiql)
 
                 if query_result.work_items:

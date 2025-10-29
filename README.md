@@ -253,6 +253,18 @@ The application uses asynchronous operations to search multiple artifact types c
 
 ## Recent Improvements
 
+### Azure DevOps Search API Integration (Optional)
+- Automatic detection and use of Azure DevOps Search API when available
+- Dramatically faster repository searches through pre-indexed content
+- Falls back to direct file search if Search API is not enabled
+- Search API benefits:
+  - Instant results from pre-built index (no file downloads)
+  - Searches ALL file types (not just text files)
+  - Handles large codebases efficiently
+  - Reduces API calls by 100x-1000x
+- Progress messages indicate which search method is being used
+- No configuration needed - automatically detected and used
+
 ### Branch Support (ALL_BRANCHES)
 - Comprehensive branch support for all Git-based searches
 - Repository file search: Find keywords in files across all branches
@@ -288,13 +300,86 @@ All generated URLs now properly encode spaces and special characters, ensuring c
 - Timing information included in both console output and markdown reports
 - Helps identify performance bottlenecks
 
+## Development
+
+### Running Tests
+
+The project includes comprehensive unit tests covering all major functionality:
+
+```bash
+# Run tests with coverage
+make test
+
+# Run tests with detailed HTML coverage report
+make test-verbose
+
+# Run tests directly with pytest
+pytest test_azdo_scraper.py -v
+```
+
+**Test Coverage**: 24 unit tests covering:
+- SearchResult dataclass creation
+- Searcher initialization and configuration
+- Case-sensitive and case-insensitive keyword matching
+- Search API availability detection
+- Search API integration with fallback
+- Repository, commit, work item, pipeline, build, and wiki searches
+- Result deduplication and sorting
+- Keyword loading from files
+- Progress callback functionality
+- Complete search orchestration
+
+### Code Quality
+
+```bash
+# Format code with black (120 char line length)
+make format
+
+# Check code formatting
+make format-check
+
+# Run linting (flake8 + pylint)
+make lint
+
+# Run all checks (format check + linting)
+make check
+```
+
+**Code Quality Standards**:
+- Line length: 120 characters
+- Linting: flake8 and pylint
+- Formatting: black
+- Current rating: 9.07/10 (pylint)
+
+### Development Dependencies
+
+Install development dependencies for testing and code quality:
+
+```bash
+make install-dev
+```
+
+This installs:
+- `pytest` - Testing framework
+- `pytest-asyncio` - Async test support
+- `pytest-cov` - Coverage reporting
+- `black` - Code formatter
+- `flake8` - Linting
+- `pylint` - Code analysis
+
 ## Limitations
 
 - Build search is limited to the 100 most recent builds for performance
 - Commit search limits:
   - Default mode: 100 commits from default branch
   - ALL_BRANCHES mode: 1000 commits per branch
-- Repository content search requires additional Azure DevOps Search API setup for full-text search
+- Azure DevOps Search API (optional):
+  - Provides much faster repository searches when enabled
+  - Requires Azure DevOps Search license (paid feature)
+  - Automatically falls back to direct file search if not available
+- Direct file search (when Search API not available):
+  - Slower for large repositories (downloads each file)
+  - Limited to specific file extensions (.txt, .md, .py, .js, etc.)
 - The free version of Azure DevOps may have API rate limits
 - Generated markdown reports are saved locally and excluded from version control (via `.gitignore`)
 

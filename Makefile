@@ -11,7 +11,8 @@ help:
 	@echo "  make lint           - Run linting checks (flake8, pylint)"
 	@echo "  make format         - Format code with black"
 	@echo "  make check          - Run all checks (lint + format check)"
-	@echo "  make test           - Run tests"
+	@echo "  make test           - Run tests with coverage"
+	@echo "  make test-verbose   - Run tests with detailed coverage report"
 	@echo "  make run            - Run the scraper (requires AZDO_ORG, AZDO_PROJECT, AZDO_PAT)"
 	@echo "  make upgrade-deps   - Upgrade dependencies to latest versions"
 	@echo ""
@@ -70,7 +71,13 @@ check: format-check lint
 
 # Run tests
 test:
-	pytest tests/ -v --cov=azdo_scraper --cov-report=term-missing
+	pytest test_azdo_scraper.py -v --cov=azdo_scraper --cov-report=term-missing
+
+# Run tests with detailed output
+test-verbose:
+	pytest test_azdo_scraper.py -vv --cov=azdo_scraper --cov-report=html --cov-report=term-missing
+	@echo ""
+	@echo "HTML coverage report generated in htmlcov/index.html"
 
 # Run the scraper (requires environment variables or make arguments)
 run:
