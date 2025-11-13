@@ -7,6 +7,9 @@ A Python application that searches all Azure DevOps artefacts for specified keyw
 - **Concurrent Search**: Searches multiple artifact types simultaneously for optimal performance
 - **Progress Tracking**: Keeps users informed with real-time progress updates
 - **Case-Sensitive Search**: Optional flag to enable exact case matching for keywords
+- **Whole Word Matching**: Optional flag to match complete words only (avoid partial matches)
+- **Line Number Tracking**: Shows exact line numbers where keywords are found in files and text fields
+- **Author Information**: Displays author/creator information for work items and file commits
 - **Debug Mode**: Detailed logging for troubleshooting and monitoring search progress
 - **Branch Control**: Option to search all branches or just default branches for faster searches
 - **Timing Information**: Track and display scan start time, end time, and total duration
@@ -36,7 +39,7 @@ pip install -r requirements.txt
 
 ## Configuration
 
-1. Create or edit the `keywords.txt` file with your search keywords (one per line):
+1. Create or edit the `keywords.txt` file with your search keywords (one per line). A sample `keyterms.txt` file is included in the repository if you prefer to start from that template:
 ```
 authentication
 security
@@ -57,7 +60,7 @@ api
 ### Command Line Arguments
 
 ```bash
-python azdo_scraper.py <organization_url> <project> <pat> [keywords_file] [case_sensitive] [debug] [all_branches]
+python azdo_scraper.py <organization_url> <project> <pat> [keywords_file] [case_sensitive] [debug] [all_branches] [whole_word_only]
 ```
 
 **Parameters:**
@@ -68,6 +71,7 @@ python azdo_scraper.py <organization_url> <project> <pat> [keywords_file] [case_
 - `case_sensitive`: (Optional) Enable case-sensitive search (`true` or `false`, defaults to `false`)
 - `debug`: (Optional) Enable detailed debug logging (`true` or `false`, defaults to `false`)
 - `all_branches`: (Optional) Search all branches instead of just default branch (`true` or `false`, defaults to `false`)
+- `whole_word_only`: (Optional) Match whole words only, ignore keywords within other words (`true` or `false`, defaults to `false`)
 
 **Examples:**
 
@@ -91,12 +95,15 @@ Search all branches (slower but more thorough):
 python azdo_scraper.py https://dev.azure.com/myorg MyProject your_token keywords.txt false false true
 ```
 
+Match whole words only (avoid partial matches in larger words):
+```bash
+python azdo_scraper.py https://dev.azure.com/myorg MyProject your_token keywords.txt false false false true
+```
+
 ### Using Make
 
 You can also use the Makefile for easier execution:
 
-```bash
-# Basic search (case-insensitive, default branch only)
 ```bash
 # Basic search (case-insensitive, default branch only)
 make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=your_token run
@@ -115,7 +122,7 @@ make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=your_t
 
 # Combine multiple flags
 make AZDO_ORG=https://dev.azure.com/myorg AZDO_PROJECT=MyProject AZDO_PAT=your_token \
-     KEYWORDS=custom.txt CASE_SENSITIVE=true DEBUG=true ALL_BRANCHES=false run
+  KEYWORDS=custom.txt CASE_SENSITIVE=true DEBUG=true ALL_BRANCHES=false WHOLE_WORD_ONLY=true run
 ```
 
 ### Interactive Mode
@@ -133,6 +140,7 @@ You'll be prompted for all parameters including:
 - Case-sensitive search option
 - Debug logging option
 - All branches search option
+- Whole word only search option
 
 ## Output
 
@@ -152,29 +160,52 @@ Example console output:
 SEARCH RESULTS
 ================================================================================
 
-⏱️  Scan Start Time: 2025-10-28 13:20:15
-⏱️  Scan End Time:   2025-10-28 13:22:48
-⏱️  Total Duration:  0:02:33
+⏱️  Scan Start Time: 2025-11-10 09:12:01
+⏱️  Scan End Time:   2025-11-10 09:13:44
+⏱️  Total Duration:  0:01:43
 
-Total results found: 42
-
---------------------------------------------------------------------------------
-REPOSITORY (5 results)
---------------------------------------------------------------------------------
-
-  📄 MyApp
-  🔗 Direct Link: https://dev.azure.com/myorg/MyProject/_git/MyApp
-  🔍 Keywords: api, database
-  ℹ️  Details: default_branch: refs/heads/main
+Total results found: 6
 
 --------------------------------------------------------------------------------
-WORKITEM (15 results)
+REPOSITORYFILE (2 results)
 --------------------------------------------------------------------------------
 
-  📄 User Story #1234: Implement authentication
+  📄 ServiceConfig: src/settings.py
+  🔗 Direct Link: https://dev.azure.com/myorg/MyProject/_git/ServiceConfig?path=/src/settings.py
+  🔍 Keywords: authentication, token
+  📍 Lines: 42, 99
+  👤 Author: Alexis Rivers
+  ℹ️  Details: repository: ServiceConfig, branch: main
+
+--------------------------------------------------------------------------------
+WORKITEM (2 results)
+--------------------------------------------------------------------------------
+
+  📄 User Story #1234: Refresh token reliability
   🔗 Direct Link: https://dev.azure.com/myorg/MyProject/_workitems/edit/1234
   🔍 Keywords: authentication
+  📝 Matches: 'Ensure refresh tokens stay valid', 'Validate authentication retry flow'
+  👤 Author: Myria Chen
   ℹ️  Details: type: User Story, state: Active, assigned_to: John Doe
+
+--------------------------------------------------------------------------------
+WIKIPAGE (1 results)
+--------------------------------------------------------------------------------
+
+  📄 Security Guidelines: Token usage
+  🔗 Direct Link: https://dev.azure.com/myorg/MyProject/_wiki/wikis/Docs?pagePath=%2FToken%20usage
+  🔍 Keywords: token
+  📝 Match: 'Token rotation policy requires 24h expiration'
+  👤 Author: Documentation Team
+
+--------------------------------------------------------------------------------
+COMMIT (1 results)
+--------------------------------------------------------------------------------
+
+  📄 Commit in ServiceConfig (main): Improve token refresh flow
+  🔗 Direct Link: https://dev.azure.com/myorg/MyProject/_git/ServiceConfig/commit/a1b2c3d4
+  🔍 Keywords: authentication
+  ℹ️  Details: repository: ServiceConfig, branch: main, commit_id: a1b2c3d4, author: Alexis Rivers, author_email: alexis.rivers@example.com
 ```
 
 ### Markdown Report
@@ -240,6 +271,28 @@ make AZDO_ORG=... AZDO_PROJECT=... AZDO_PAT=... ALL_BRANCHES=true run
   - Code wikis: Searches all wiki branches
 - Recommended: Use default mode unless you need to find keywords in feature branches
 
+### WHOLE_WORD_ONLY Mode
+
+By default, the scraper finds keywords anywhere within text (substring matching). Enable WHOLE_WORD_ONLY to match only complete words:
+
+```bash
+make AZDO_ORG=... AZDO_PROJECT=... AZDO_PAT=... WHOLE_WORD_ONLY=true run
+```
+
+**Examples of matching behavior:**
+
+| Keyword | Text | Default Match | Whole Word Match |
+|---------|------|---------------|-----------------|
+| `test` | "This is a test" | ✅ Yes | ✅ Yes |
+| `test` | "Testing phase" | ✅ Yes | ❌ No |
+| `test` | "contest results" | ✅ Yes | ❌ No |
+| `test` | "test-driven" | ✅ Yes | ✅ Yes |
+| `test` | "test_function" | ✅ Yes | ❌ No |
+
+**When to use:**
+- **Default (WHOLE_WORD_ONLY=false)**: Find all occurrences, including within larger words
+- **WHOLE_WORD_ONLY=true**: Avoid false positives from partial matches within compound words or identifiers
+
 ## Performance
 
 The application uses asynchronous operations to search multiple artifact types concurrently, making it highly performant even with large projects and many keywords.
@@ -290,6 +343,12 @@ All generated URLs now properly encode spaces and special characters, ensuring c
 - File paths contain spaces (e.g., "/folder/my file.txt")
 - Wiki names or page paths contain spaces
 
+### Whole Word Keyword Matching
+- New `WHOLE_WORD_ONLY` flag prevents false positives from partial matches in identifiers or concatenated words
+- Works alongside case-sensitive and case-insensitive searches
+- Supported via CLI argument, interactive mode prompt, and Makefile flag (`WHOLE_WORD_ONLY=true`)
+- Matching summaries now highlight the exact lines of work items and wiki pages where whole-word hits occur
+
 ### Wiki Search
 - Fixed project wiki search to recursively collect all pages (not just root page)
 - Improved URL generation using WikiPage API attributes
@@ -317,7 +376,7 @@ make test-verbose
 pytest test_azdo_scraper.py -v
 ```
 
-**Test Coverage**: 24 unit tests covering:
+**Test Coverage**: Extensive unit tests covering:
 - SearchResult dataclass creation
 - Searcher initialization and configuration
 - Case-sensitive and case-insensitive keyword matching

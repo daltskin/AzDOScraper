@@ -4,7 +4,7 @@ Unit tests for Azure DevOps Artifact Scraper
 """
 
 import unittest
-from unittest.mock import Mock, patch, AsyncMock
+from unittest.mock import Mock, patch, AsyncMock, mock_open
 from datetime import datetime
 
 from azdo_scraper import (
@@ -27,6 +27,8 @@ class TestSearchResult(unittest.TestCase):
             url="https://dev.azure.com/org/project/_workitems/edit/123",
             matches=["test", "bug"],
             details={"id": 123, "state": "Active"},
+            line_numbers=[5, 10],
+            author="John Doe",
         )
 
         self.assertEqual(result.type, "WorkItem")
@@ -102,6 +104,22 @@ class TestContainsKeyword(unittest.TestCase):
             case_sensitive=False,
         )
 
+        self.searcher_whole_word = AzureDevOpsSearcher(
+            organization_url="https://dev.azure.com/testorg",
+            project="TestProject",
+            pat="test_pat",
+            case_sensitive=False,
+            whole_word_only=True,
+        )
+
+        self.searcher_whole_word_case_sensitive = AzureDevOpsSearcher(
+            organization_url="https://dev.azure.com/testorg",
+            project="TestProject",
+            pat="test_pat",
+            case_sensitive=True,
+            whole_word_only=True,
+        )
+
     def test_case_sensitive_exact_match(self):
         """Test case-sensitive search with exact match"""
         self.assertTrue(self.searcher_case_sensitive._contains_keyword(
@@ -124,6 +142,136 @@ class TestContainsKeyword(unittest.TestCase):
             self.searcher_case_insensitive._contains_keyword("Testing123", "test"))
         self.assertTrue(
             self.searcher_case_sensitive._contains_keyword("Testing123", "Test"))
+
+    def test_whole_word_match(self):
+        """Test whole word matching - should match complete words only"""
+        # Should match whole words (separated by spaces or punctuation)
+        self.assertTrue(
+            self.searcher_whole_word._contains_keyword("Hello world test", "test"))
+        self.assertTrue(
+            self.searcher_whole_word._contains_keyword("test-case", "test"))
+        self.assertTrue(
+            self.searcher_whole_word._contains_keyword("test.method", "test"))
+        self.assertTrue(
+            self.searcher_whole_word._contains_keyword("test()", "test"))
+
+        # Should NOT match partial words (underscore is considered part of word)
+        self.assertFalse(
+            self.searcher_whole_word._contains_keyword("test_function", "test"))
+        self.assertFalse(
+            self.searcher_whole_word._contains_keyword("Testing123", "test"))
+        self.assertFalse(
+            self.searcher_whole_word._contains_keyword("contest", "test"))
+        self.assertFalse(
+            self.searcher_whole_word._contains_keyword("fastest", "test"))
+
+    def test_whole_word_case_sensitive(self):
+        """Test whole word matching with case sensitivity"""
+        # Should match with exact case
+        self.assertTrue(
+            self.searcher_whole_word_case_sensitive._contains_keyword("Hello Test world", "Test"))
+
+        # Should NOT match different case
+        self.assertFalse(
+            self.searcher_whole_word_case_sensitive._contains_keyword("Hello test world", "Test"))
+
+        # Should NOT match partial words even with correct case (underscore)
+        self.assertFalse(
+            self.searcher_whole_word_case_sensitive._contains_keyword("Test_method", "Test"))
+        # Should NOT match partial words
+        self.assertFalse(
+            self.searcher_whole_word_case_sensitive._contains_keyword("Testing", "Test"))
+
+    def test_whole_word_case_insensitive(self):
+        """Test whole word matching without case sensitivity"""
+        # Should match regardless of case
+        self.assertTrue(
+            self.searcher_whole_word._contains_keyword("Hello TEST world", "test"))
+        self.assertTrue(
+            self.searcher_whole_word._contains_keyword("Hello test world", "TEST"))
+
+        # Should still NOT match partial words
+        self.assertFalse(
+            self.searcher_whole_word._contains_keyword("TESTING", "test"))
+
+    def test_find_keyword_line_numbers(self):
+        """Test finding line numbers where keywords appear"""
+        test_text = """This is line 1
+        This contains test keyword on line 2
+        Line 3 has no matches
+        Another test on line 4
+        Final line"""
+
+        # Case insensitive search
+        line_numbers = self.searcher_case_insensitive._find_keyword_line_numbers(test_text, [
+                                                                                 "test"])
+        self.assertEqual(line_numbers, [2, 4])
+
+        # Case sensitive search
+        line_numbers = self.searcher_case_sensitive._find_keyword_line_numbers(test_text, [
+                                                                               "Test"])
+        self.assertEqual(line_numbers, [])  # No capital "Test" in the text
+
+        # Multiple keywords
+        line_numbers = self.searcher_case_insensitive._find_keyword_line_numbers(
+            test_text, ["line", "test"])
+        # All lines with either keyword
+        self.assertEqual(line_numbers, [1, 2, 3, 4, 5])
+
+        # Empty text
+        line_numbers = self.searcher_case_insensitive._find_keyword_line_numbers("", [
+                                                                                 "test"])
+        self.assertEqual(line_numbers, [])
+
+    def test_find_matching_lines(self):
+        """Test _find_matching_lines method"""
+        test_text = """This is line 1 with test keyword
+This is LINE 2 with another test
+Line 3 has Test in it
+Line 4 is just normal
+Final line with TEST word"""
+
+        # Case sensitive search
+        matching_lines = self.searcher_case_sensitive._find_matching_lines(
+            test_text, ["test"])
+        self.assertEqual(matching_lines, ["This is line 1 with test keyword", 
+                                        "This is LINE 2 with another test"])
+
+        # Case insensitive search
+        matching_lines = self.searcher_case_insensitive._find_matching_lines(
+            test_text, ["test"])
+        self.assertEqual(matching_lines, ["This is line 1 with test keyword",
+                                        "This is LINE 2 with another test",
+                                        "Line 3 has Test in it",
+                                        "Final line with TEST word"])
+
+        # Multiple keywords
+        matching_lines = self.searcher_case_insensitive._find_matching_lines(
+            test_text, ["line", "test"])
+        expected = ["This is line 1 with test keyword",
+                   "This is LINE 2 with another test", 
+                   "Line 3 has Test in it",
+                   "Line 4 is just normal",
+                   "Final line with TEST word"]
+        self.assertEqual(matching_lines, expected)
+
+        # Test line length limiting
+        long_text = "This is a very long line that should be truncated because it exceeds the 100 character limit for display purposes"
+        matching_lines = self.searcher_case_insensitive._find_matching_lines(
+            long_text, ["long"])
+        self.assertEqual(len(matching_lines), 1)
+        self.assertTrue(matching_lines[0].endswith("..."))
+        self.assertTrue(len(matching_lines[0]) <= 103)  # 100 chars + "..."
+
+        # Empty text
+        matching_lines = self.searcher_case_insensitive._find_matching_lines("", ["test"])
+        self.assertEqual(matching_lines, [])
+
+        # No duplicates (same line matched by different keywords)
+        duplicate_text = "This test line has both test and line keywords"
+        matching_lines = self.searcher_case_insensitive._find_matching_lines(
+            duplicate_text, ["test", "line"])
+        self.assertEqual(matching_lines, ["This test line has both test and line keywords"])
 
 
 class TestCheckSearchApiAvailable(unittest.TestCase):
@@ -511,7 +659,7 @@ class TestGetSortedResults(unittest.TestCase):
 class TestLoadKeywords(unittest.TestCase):
     """Test load_keywords function"""
 
-    @patch("builtins.open", unittest.mock.mock_open(read_data="keyword1\nkeyword2\n# comment\n\nkeyword3\n"))
+    @patch("builtins.open", mock_open(read_data="keyword1\nkeyword2\n# comment\n\nkeyword3\n"))
     def test_load_keywords_from_file(self):
         """Test loading keywords from file"""
         keywords = load_keywords("test.txt")
