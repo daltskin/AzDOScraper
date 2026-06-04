@@ -8,7 +8,9 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # Install additional system dependencies
-RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
+# Remove Yarn repo if present (GPG key issues cause build failures)
+RUN rm -f /etc/apt/sources.list.d/yarn.list 2>/dev/null || true \
+    && apt-get update && export DEBIAN_FRONTEND=noninteractive \
     && apt-get -y install --no-install-recommends \
         git \
         curl \

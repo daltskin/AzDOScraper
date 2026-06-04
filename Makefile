@@ -97,7 +97,7 @@ ifndef AZDO_PAT
 	@echo "Usage: make AZDO_ORG=<org_url> AZDO_PROJECT=<project> AZDO_PAT=<token> [KEYWORDS=keywords.txt] [CASE_SENSITIVE=true|false] [DEBUG=true|false] [ALL_BRANCHES=true|false] [WHOLE_WORD_ONLY=true|false] run"
 	@exit 1
 endif
-	python3 azdo_scraper.py "$(AZDO_ORG)" "$(AZDO_PROJECT)" "$(AZDO_PAT)" $(if $(KEYWORDS),$(KEYWORDS),keywords.txt) $(CASE_SENSITIVE) $(DEBUG) $(ALL_BRANCHES) $(WHOLE_WORD_ONLY)
+	python3 azdo_scraper.py "$(AZDO_ORG)" "$(AZDO_PROJECT)" "$(AZDO_PAT)" $(if $(KEYWORDS),$(KEYWORDS),keywords.txt) $(if $(CASE_SENSITIVE),$(CASE_SENSITIVE),false) $(if $(DEBUG),$(DEBUG),false) $(if $(ALL_BRANCHES),$(ALL_BRANCHES),false) $(if $(WHOLE_WORD_ONLY),$(WHOLE_WORD_ONLY),false)
 
 # Upgrade dependencies to latest versions
 upgrade-deps:
