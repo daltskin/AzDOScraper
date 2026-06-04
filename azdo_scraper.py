@@ -94,11 +94,13 @@ class AzureDevOpsSearcher:
 
         # Scan statistics for summary reporting
         self.scan_stats: Dict[str, Any] = {
-            "repositories": [],  # list of {"name": str, "branches_searched": int}
+            # list of {"name": str, "branches_searched": int}
+            "repositories": [],
             "wikis": [],  # list of {"name": str, "type": str}
             "work_items_scanned": 0,
             "work_items_with_matches": 0,
-            "keyword_match_counts": defaultdict(int),  # keyword -> count of items containing it
+            # keyword -> count of items containing it
+            "keyword_match_counts": defaultdict(int),
         }
 
         # Timing information
