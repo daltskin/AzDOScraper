@@ -116,14 +116,28 @@ class AzureDevOpsSearcher:
         Returns:
             True if keyword is found in text, False otherwise
         """
-        if self.whole_word_only:
+        # Split the keyword into words. Multi-word phrases (e.g. "Jumping Jack
+        # Flash") only count as a match when the words appear consecutively and in
+        # order, allowing any run of whitespace between them.
+        keyword_words = keyword.split()
+        is_multi_word = len(keyword_words) > 1
+
+        if self.whole_word_only or is_multi_word:
             # Sanitize HTML markup to avoid false positives from tags splitting words
             search_text = re.sub(r"<[^>]+>", "", text) if "<" in text and ">" in text else text
             if "&" in search_text:
                 search_text = html.unescape(search_text)
 
-            # Use regex to match whole words only
             flags = 0 if self.case_sensitive else re.IGNORECASE
+
+            if is_multi_word:
+                # Require the words consecutively and in order. Word boundaries are
+                # only enforced at the ends when whole-word matching is requested.
+                phrase = r"\s+".join(re.escape(word) for word in keyword_words)
+                pattern = (r"\b" + phrase + r"\b") if self.whole_word_only else phrase
+                return re.search(pattern, search_text, flags) is not None
+
+            # Single-word whole-word match
             pattern = r"\b" + re.escape(keyword) + r"\b"
 
             # Find all potential matches
@@ -151,7 +165,7 @@ class AzureDevOpsSearcher:
 
             return False
         else:
-            # Simple substring matching
+            # Simple substring matching for single-word keywords
             if self.case_sensitive:
                 return keyword in text
             return keyword.lower() in text.lower()
@@ -424,6 +438,8 @@ class AzureDevOpsSearcher:
                             per_keyword_lines = {}
                             file_matching_lines = []
                             author_info = None
+                            content_fetched = False
+                            keyword_in_content = False
 
                             try:
                                 # Get the repository object to fetch more details
@@ -440,6 +456,8 @@ class AzureDevOpsSearcher:
                                     if content_stream:
                                         content_bytes = b"".join(content_stream)
                                         content = content_bytes.decode("utf-8", errors="ignore")
+                                        content_fetched = True
+                                        keyword_in_content = self._contains_keyword(content, keyword)
                                         line_numbers = self._find_keyword_line_numbers(content, [keyword])
                                         per_keyword_lines = self._find_keyword_line_numbers_by_keyword(
                                             content, [keyword]
@@ -457,6 +475,13 @@ class AzureDevOpsSearcher:
                             except Exception:
                                 # If we can't get line numbers or author, continue without them
                                 pass
+
+                            # The Search API tokenises queries, so a multi-word phrase can be
+                            # reported as a match even when the words are not consecutive. If we
+                            # fetched the file content and the phrase is not actually present in
+                            # order, drop this result to avoid false positives without line numbers.
+                            if len(keyword.split()) > 1 and content_fetched and not keyword_in_content:
+                                continue
 
                             search_result = SearchResult(
                                 type="RepositoryFile",
@@ -480,11 +505,11 @@ class AzureDevOpsSearcher:
                             # Add keyword to existing result and merge line numbers
                             for r in self.results["RepositoryFile"]:
                                 if r.url == file_url and keyword not in r.matches:
-                                    r.matches.append(keyword)
                                     # Merge per-keyword line numbers and matching lines
                                     try:
                                         repositories = self.git_client.get_repositories(project=project_name)
                                         repo = next((rp for rp in repositories if rp.name == repository_name), None)
+                                        content = None
                                         if repo:
                                             content_stream = self.git_client.get_item_text(
                                                 repository_id=repo.id,
@@ -494,25 +519,36 @@ class AzureDevOpsSearcher:
                                             if content_stream:
                                                 content_bytes = b"".join(content_stream)
                                                 content = content_bytes.decode("utf-8", errors="ignore")
-                                                kw_lines = self._find_keyword_line_numbers_by_keyword(
-                                                    content, [keyword]
-                                                )
-                                                if kw_lines:
-                                                    if r.keyword_lines is None:
-                                                        r.keyword_lines = {}
-                                                    r.keyword_lines.update(kw_lines)
-                                                new_line_nums = self._find_keyword_line_numbers(content, [keyword])
-                                                if new_line_nums:
-                                                    if r.line_numbers is None:
-                                                        r.line_numbers = []
-                                                    r.line_numbers = sorted(set(r.line_numbers + new_line_nums))
-                                                new_matching = self._find_matching_lines(content, [keyword])
-                                                if new_matching:
-                                                    if r.matching_lines is None:
-                                                        r.matching_lines = []
-                                                    for ml in new_matching:
-                                                        if ml not in r.matching_lines:
-                                                            r.matching_lines.append(ml)
+
+                                        # Skip tokenised multi-word matches that are not actually
+                                        # present consecutively and in order in the file content.
+                                        if (
+                                            content is not None
+                                            and len(keyword.split()) > 1
+                                            and not self._contains_keyword(content, keyword)
+                                        ):
+                                            continue
+
+                                        r.matches.append(keyword)
+
+                                        if content is not None:
+                                            kw_lines = self._find_keyword_line_numbers_by_keyword(content, [keyword])
+                                            if kw_lines:
+                                                if r.keyword_lines is None:
+                                                    r.keyword_lines = {}
+                                                r.keyword_lines.update(kw_lines)
+                                            new_line_nums = self._find_keyword_line_numbers(content, [keyword])
+                                            if new_line_nums:
+                                                if r.line_numbers is None:
+                                                    r.line_numbers = []
+                                                r.line_numbers = sorted(set(r.line_numbers + new_line_nums))
+                                            new_matching = self._find_matching_lines(content, [keyword])
+                                            if new_matching:
+                                                if r.matching_lines is None:
+                                                    r.matching_lines = []
+                                                for ml in new_matching:
+                                                    if ml not in r.matching_lines:
+                                                        r.matching_lines.append(ml)
                                     except Exception:
                                         pass
 
@@ -1984,6 +2020,21 @@ class AzureDevOpsSearcher:
         return filename
 
 
+# ANSI colour codes for CLI output. Colour is disabled automatically when stdout
+# is not a TTY (e.g. when output is piped or redirected to a file).
+_COLOR_ENABLED = sys.stdout.isatty()
+COLOR_RESET = "\033[0m"
+COLOR_RED = "\033[31m"
+COLOR_YELLOW = "\033[33m"
+
+
+def _colorize(text: str, color: str) -> str:
+    """Wrap text in an ANSI colour code when colour output is enabled."""
+    if not _COLOR_ENABLED:
+        return text
+    return f"{color}{text}{COLOR_RESET}"
+
+
 def load_keywords(filepath: str = "keywords.txt") -> List[str]:
     """Load keywords from a file"""
     try:
@@ -1991,13 +2042,26 @@ def load_keywords(filepath: str = "keywords.txt") -> List[str]:
             keywords = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
         return keywords
     except FileNotFoundError:
-        print(f"Error: Could not find {filepath}")
+        print(_colorize(f"Error: Could not find {filepath}", COLOR_RED))
         return []
 
 
 def progress_printer(message: str):
-    """Callback function to print progress"""
-    print(f"[{datetime.now().strftime('%H:%M:%S')}] {message}")
+    """Callback function to print progress, highlighting warnings and errors."""
+    timestamp = f"[{datetime.now().strftime('%H:%M:%S')}]"
+    lowered = message.lower()
+
+    if any(token in lowered for token in ("error", "failed", "❌")):
+        color = COLOR_RED
+    elif any(token in lowered for token in ("warning", "could not", "unable", "⚠")):
+        color = COLOR_YELLOW
+    else:
+        color = None
+
+    if color:
+        print(f"{_colorize(timestamp, color)} {_colorize(message, color)}")
+    else:
+        print(f"{timestamp} {message}")
 
 
 async def main():
@@ -2041,7 +2105,7 @@ async def main():
 
     # Validate inputs
     if not organization_url or not project or not pat:
-        print("Error: Organization URL, project name, and PAT are required!")
+        print(_colorize("Error: Organization URL, project name, and PAT are required!", COLOR_RED))
         sys.exit(1)
 
     # Load keywords
@@ -2049,7 +2113,7 @@ async def main():
     keywords = load_keywords(keywords_file)
 
     if not keywords:
-        print("Error: No keywords found in keywords file!")
+        print(_colorize("Error: No keywords found in keywords file!", COLOR_RED))
         sys.exit(1)
 
     print(f"Loaded {len(keywords)} keywords: {', '.join(keywords)}")
